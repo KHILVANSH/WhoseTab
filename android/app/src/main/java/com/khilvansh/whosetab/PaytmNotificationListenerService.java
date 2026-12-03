@@ -48,9 +48,14 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
         "(?i)(?:₹|rs\\.?|inr)\\s*[0-9,.]+\\s*/\\s*(?:g|gm|kg|l|ltr|ml|mo|month|yr|year|unit|day|hr)"
     );
 
-    // Outgoing verb paired with currency or amount
+    // Imperative / conditional promo deals (e.g. "Pay ₹99 to get ₹50 cashback", "Spend ₹199 & win deal")
+    private static final Pattern PROMO_IMPERATIVE_PATTERN = Pattern.compile(
+        "(?i)\\b(?:pay|spend|shop|recharge|invest|send|transfer|add)\\b.{0,22}(?:₹|rs\\.?|inr)\\s*[0-9,.]+.{0,40}\\b(?:to get|to unlock|to win|to earn|& get|and get|& win|and win|cashback|reward|off|deal|offer|voucher|coupon)\\b"
+    );
+
+    // Completed outgoing verb paired with currency or amount (past tense only, never imperative "pay")
     private static final Pattern VERB_BEFORE_CURRENCY = Pattern.compile(
-        "(?i)\\b(?:paid|sent|debited|transferred|spent|deducted)\\b.{0,14}(?:₹|rs\\.?|inr|[0-9])"
+        "(?i)\\b(?:paid|sent|debited|transferred|spent|deducted)\\b.{0,16}(?:₹|rs\\.?|inr|[0-9])"
     );
     private static final Pattern CURRENCY_BEFORE_VERB = Pattern.compile(
         "(?i)(?:₹|rs\\.?|inr)\\s*[0-9,.]+.{0,24}\\b(?:paid|sent|debited|transferred|spent|deducted)\\b"
@@ -202,11 +207,17 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
         if (vpaMatcher.find() && vpaMatcher.group(1) != null) {
             return vpaMatcher.group(1).trim();
         }
-        // Strip transaction reference/order/account numbers so they aren't misread as phone numbers
-        String stripped = text.replaceAll("(?i)\\b(?:ref(?:\\s*no)?|txn(?:\\s*id)?|utr|rrn|order(?:\\s*id)?|a/c|acct|account|card)[:\\s#-]*[0-9]{6,}", " ");
+        // Strip helpline/block numbers (e.g. "Call 18002586161/SMS BLOCK UPI to 7308080808") & txn refs
+        String stripped = text
+            .replaceAll("(?i)(?:call|sms\\s*block(?:\\s*upi)?|helpline|toll\\s*free|customer\\s*care)\\s*(?:on|at|to)?\\s*[0-9*\\s/-]{5,}", " ")
+            .replaceAll("\\b1[86]00[0-9]{6,8}\\b", " ")
+            .replaceAll("(?i)\\b(?:ref(?:\\s*no)?|txn(?:\\s*id)?|utr|rrn|order(?:\\s*id)?|a/c|acct|account|card)[:\\s#-]*[0-9*]{4,}", " ");
         Matcher phoneMatcher = HANDLE_PHONE_PATTERN.matcher(stripped);
         if (phoneMatcher.find() && phoneMatcher.group(1) != null) {
-            return phoneMatcher.group(1).trim();
+            String digits = phoneMatcher.group(1).trim();
+            if (!"7308080808".equals(digits) && !"8002586161".equals(digits)) {
+                return digits;
+            }
         }
         return "";
     }
@@ -217,32 +228,30 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
 
         String[] hardBlocks = new String[] {
             "buy gold", "paytm gold", "gold price", "drop in gold", "per gram",
-            "scratch card", "win up to", "won up to", "pre-approved", "pre approved",
-            "credit card", "credit score", "cibil", "mutual fund", "sip ",
-            "stocks", "ipo ", "sensex", "nifty", "fixed deposit",
+            "deal", "deals", "offer", "offers", "voucher", "coupon", "promo code", "promotional",
+            "cashback", "cash back", "discount", "% off", "off on", "flat off",
+            "scratch card", "spin & win", "spin and win", "jackpot",
+            "win up to", "won up to", "win ₹", "win rs", "win assured", "assured reward",
+            "unlock ", "claim now", "claim your", "grab ", "hurry", "last chance", "limited time",
+            "limited period", "valid till", "valid upto", "expires on", "starting at", "starts at",
+            "pre-approved", "pre approved", "credit card", "credit score", "cibil",
+            "mutual fund", "sip ", "stocks", "ipo ", "sensex", "nifty", "fixed deposit",
             "buy now", "shop now", "invest now", "apply now", "order now", "book now", "recharge now",
+            "paytm mall", "movie ticket", "flight ticket", "gift card", "loan", "insurance", "postpaid",
             "otp", "one time password", "verification code", "do not share", "secret code",
-            "rate drop", "massive drop", "price drop", "special offer", "limited period",
-            "save up to", "earn up to", "up to ₹", "up to rs", "flat rs", "flat ₹", "flat inr",
-            "refund"
+            "rate drop", "massive drop", "price drop", "special offer", "free delivery",
+            "save up to", "earn up to", "save ₹", "save rs", "worth ₹", "worth rs",
+            "up to ₹", "up to rs", "flat rs", "flat ₹", "flat inr", "only at ₹", "just ₹",
+            "will stop", "update email", "kyc", "declined", "failed", "unsuccessful", "rejected",
+            "timed out", "cancelled", "canceled", "bill due", "due date", "overdue", "emi due",
+            "autopay reminder", "upcoming mandate", "refund"
         };
         for (String kw : hardBlocks) {
             if (lower.contains(kw)) return true;
         }
 
-        if (PER_UNIT_RATE_PATTERN.matcher(text).find()) {
+        if (PER_UNIT_RATE_PATTERN.matcher(text).find() || PROMO_IMPERATIVE_PATTERN.matcher(text).find()) {
             return true;
-        }
-
-        boolean hasExplicitDebit = lower.contains("paid") || lower.contains("debited") || VERB_BEFORE_CURRENCY.matcher(text).find();
-        if (!hasExplicitDebit) {
-            String[] softBlocks = new String[] {
-                "cashback", "cash back", "coupon", "voucher", "promo code", "use code",
-                "% off", "off on", "discount", "free delivery", "loan", "insurance", "postpaid"
-            };
-            for (String kw : softBlocks) {
-                if (lower.contains(kw)) return true;
-            }
         }
 
         return false;
@@ -328,7 +337,8 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
         if (sender == null) sender = extractSender(title);
         if (sender == null) sender = extractSender(fullBody);
         if (sender == null || sender.isEmpty()) sender = "Someone";
-        if (sender.length() > 40) sender = sender.substring(0, 40);
+        sender = sender.replaceAll("\\s+", " ").trim();
+        if (sender.length() > 40) sender = sender.substring(0, 40).trim();
 
         String handle = extractCounterpartyHandle(fullBody);
 
@@ -456,6 +466,20 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
         }
     }
 
+    private static boolean isPromoNotificationChannel(String channelId) {
+        if (channelId == null || channelId.isEmpty()) return false;
+        String ch = channelId.toLowerCase(Locale.US);
+        String[] promoChannels = new String[] {
+            "promo", "offer", "deal", "reward", "campaign", "checkin", "game",
+            "recommend", "mall", "interest", "attach", "crosssell", "upsell",
+            "benefit", "marketing", "newsletter", "digest", "wo", "foz"
+        };
+        for (String p : promoChannels) {
+            if (p.length() <= 3 ? ch.equals(p) : ch.contains(p)) return true;
+        }
+        return false;
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         if (sbn == null) return;
@@ -473,6 +497,9 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (isPromoNotificationChannel(notification.getChannelId())) {
+                return;
+            }
             String cat = notification.category;
             if (Notification.CATEGORY_PROMO.equals(cat)
                     || Notification.CATEGORY_RECOMMENDATION.equals(cat)
@@ -504,6 +531,12 @@ public class PaytmNotificationListenerService extends NotificationListenerServic
             return;
         }
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && notification.getGroup() != null) {
+            String grp = notification.getGroup().toLowerCase(Locale.US);
+            if (grp.contains("promo") || grp.contains("offer") || grp.contains("deal") || grp.contains("recommend") || grp.contains("reco")) {
+                return;
+            }
+        }
         CharSequence subTextSeq = extras.getCharSequence(Notification.EXTRA_SUB_TEXT);
         if (subTextSeq != null) {
             String sub = subTextSeq.toString().toLowerCase(Locale.US);

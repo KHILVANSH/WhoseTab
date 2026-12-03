@@ -35,7 +35,7 @@ import org.json.JSONObject;
 public class QuickAddCardBinder {
 
     private static final String TAG = "WhoseTab";
-    private static final long AUTO_HIDE_MS = 25000L;
+    private static final long AUTO_HIDE_MS = 8500L;
 
     private static final Set<String> KNOWN_COMMERCIAL_MERCHANTS = new HashSet<>(Arrays.asList(
         "amazon", "amazonpay", "amazonindia", "amazonseller", "flipkart", "myntra",
@@ -64,7 +64,7 @@ public class QuickAddCardBinder {
         root.animate()
             .translationX(targetX)
             .alpha(0f)
-            .setDuration(210L)
+            .setDuration(190L)
             .setInterpolator(new AccelerateInterpolator())
             .withEndAction(() -> {
                 if (onDismiss != null) onDismiss.onDismissRequested();
@@ -72,67 +72,189 @@ public class QuickAddCardBinder {
             .start();
     }
 
+    private static String shortChipName(String fullName) {
+        if (fullName == null) return "Tab";
+        String cleaned = fullName.replaceAll("\\s*\\([^)]*\\)", " ").replaceAll("\\s+", " ").trim();
+        if (cleaned.isEmpty()) cleaned = fullName.trim();
+        String[] parts = cleaned.split("\\s+");
+        String first = parts[0];
+        if (first.length() > 14) return first.substring(0, 13) + ".";
+        return first;
+    }
+
     public static void bind(Context context, View root, JSONObject data, DismissCallback onDismiss) {
         if (context == null || root == null || data == null) return;
 
-        // Smooth entrance animation from right edge
         root.animate().cancel();
         root.setTranslationX(dpToPx(context, 48));
         root.setAlpha(0f);
         root.animate()
             .translationX(0f)
             .alpha(1f)
-            .setDuration(220L)
+            .setDuration(200L)
             .setInterpolator(new DecelerateInterpolator())
             .start();
 
         View timerTrack = root.findViewById(R.id.overlayTimerTrack);
         View timerFill = root.findViewById(R.id.overlayTimerFill);
         final ObjectAnimator[] timerAnim = new ObjectAnimator[] { null };
-
         final AtomicBoolean dismissedFlag = new AtomicBoolean(false);
         final Handler timerHandler = new Handler(Looper.getMainLooper());
+        final long[] countdownRemainingMs = new long[] { AUTO_HIDE_MS };
+        final long[] countdownLastStartAt = new long[] { android.os.SystemClock.elapsedRealtime() };
+        final boolean[] isLockedPaused = new boolean[] { false };
+        final boolean[] isDragging = new boolean[] { false };
+
+        final android.content.BroadcastReceiver[] lockReceiverRef = new android.content.BroadcastReceiver[] { null };
+        final AtomicBoolean receiverRegistered = new AtomicBoolean(false);
+        final Context appCtx = context.getApplicationContext();
+
+        final Runnable unregisterLockReceiver = () -> {
+            if (receiverRegistered.compareAndSet(true, false) && lockReceiverRef[0] != null) {
+                try {
+                    appCtx.unregisterReceiver(lockReceiverRef[0]);
+                } catch (Exception ignored) {}
+                lockReceiverRef[0] = null;
+            }
+        };
+
         final Runnable hideTask = () -> {
             if (dismissedFlag.compareAndSet(false, true)) {
+                unregisterLockReceiver.run();
                 if (timerAnim[0] != null) timerAnim[0].cancel();
                 animateOutAndDismiss(context, root, false, onDismiss);
             }
         };
-        final Runnable startBarAnim = () -> {
-            if (timerFill == null || timerTrack == null) return;
+
+        final Runnable startBarFromCurrent = () -> {
+            if (dismissedFlag.get() || timerFill == null || timerTrack == null) return;
             timerFill.post(() -> {
-                if (dismissedFlag.get()) return;
+                if (dismissedFlag.get() || isLockedPaused[0]) return;
                 if (timerAnim[0] != null) timerAnim[0].cancel();
                 float w = timerTrack.getWidth();
                 if (w > 0) timerFill.setPivotX(w);
-                timerFill.setScaleX(1f);
-                ObjectAnimator anim = ObjectAnimator.ofFloat(timerFill, "scaleX", 1f, 0f);
-                anim.setDuration(AUTO_HIDE_MS);
+                float curScale = Math.max(0.05f, Math.min(1f, countdownRemainingMs[0] / (float) AUTO_HIDE_MS));
+                timerFill.setScaleX(curScale);
+                ObjectAnimator anim = ObjectAnimator.ofFloat(timerFill, "scaleX", curScale, 0f);
+                anim.setDuration(Math.max(500L, countdownRemainingMs[0]));
                 anim.setInterpolator(new LinearInterpolator());
                 anim.start();
                 timerAnim[0] = anim;
             });
         };
-        final Runnable resetTimer = () -> {
-            if (dismissedFlag.get()) return;
+
+        final Runnable pauseForLock = () -> {
+            if (dismissedFlag.get() || isLockedPaused[0]) return;
+            isLockedPaused[0] = true;
+            long elapsed = Math.max(0L, android.os.SystemClock.elapsedRealtime() - countdownLastStartAt[0]);
+            countdownRemainingMs[0] = Math.max(1500L, countdownRemainingMs[0] - elapsed);
             timerHandler.removeCallbacks(hideTask);
-            timerHandler.postDelayed(hideTask, AUTO_HIDE_MS);
-            startBarAnim.run();
+            if (timerAnim[0] != null) {
+                timerAnim[0].cancel();
+                timerAnim[0] = null;
+            }
+            if (timerFill != null && timerTrack != null) {
+                float w = timerTrack.getWidth();
+                if (w > 0) timerFill.setPivotX(w);
+                float frozenScale = Math.max(0.05f, Math.min(1f, countdownRemainingMs[0] / (float) AUTO_HIDE_MS));
+                timerFill.setScaleX(frozenScale);
+            }
         };
-        resetTimer.run();
+
+        final Runnable resumeAfterUnlock = () -> {
+            if (dismissedFlag.get() || !isLockedPaused[0] || isDragging[0] || isDeviceLockedOrScreenOff(appCtx)) return;
+            isLockedPaused[0] = false;
+            countdownLastStartAt[0] = android.os.SystemClock.elapsedRealtime();
+            timerHandler.removeCallbacks(hideTask);
+            timerHandler.postDelayed(hideTask, countdownRemainingMs[0]);
+            startBarFromCurrent.run();
+        };
+
+        final Runnable startCountdown = () -> {
+            if (dismissedFlag.get()) return;
+            countdownRemainingMs[0] = AUTO_HIDE_MS;
+            if (isDeviceLockedOrScreenOff(appCtx)) {
+                isLockedPaused[0] = true;
+                if (timerFill != null) timerFill.setScaleX(1f);
+                return;
+            }
+            isLockedPaused[0] = false;
+            countdownLastStartAt[0] = android.os.SystemClock.elapsedRealtime();
+            timerHandler.removeCallbacks(hideTask);
+            timerHandler.postDelayed(hideTask, countdownRemainingMs[0]);
+            startBarFromCurrent.run();
+        };
+
+        // Gentle extension ONLY on deliberate chip toggle (never resets bar backwards to 100%, and never fires on nearby/card touches)
+        final Runnable nudgeRemainingOnChipAction = () -> {
+            if (dismissedFlag.get() || isLockedPaused[0]) return;
+            long elapsed = Math.max(0L, android.os.SystemClock.elapsedRealtime() - countdownLastStartAt[0]);
+            long currentRem = Math.max(0L, countdownRemainingMs[0] - elapsed);
+            if (currentRem < 4500L) {
+                float curScale = timerFill != null
+                    ? Math.max(0.05f, Math.min(1f, timerFill.getScaleX()))
+                    : Math.max(0.05f, Math.min(1f, currentRem / (float) AUTO_HIDE_MS));
+                countdownRemainingMs[0] = 4500L;
+                countdownLastStartAt[0] = android.os.SystemClock.elapsedRealtime();
+                timerHandler.removeCallbacks(hideTask);
+                timerHandler.postDelayed(hideTask, 4500L);
+                if (timerFill != null && timerTrack != null) {
+                    if (timerAnim[0] != null) timerAnim[0].cancel();
+                    float w = timerTrack.getWidth();
+                    if (w > 0) timerFill.setPivotX(w);
+                    ObjectAnimator anim = ObjectAnimator.ofFloat(timerFill, "scaleX", curScale, 0f);
+                    anim.setDuration(4500L);
+                    anim.setInterpolator(new LinearInterpolator());
+                    anim.start();
+                    timerAnim[0] = anim;
+                }
+            }
+        };
+
+        lockReceiverRef[0] = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context ctx, Intent intent) {
+                if (intent == null || dismissedFlag.get()) return;
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    timerHandler.post(pauseForLock);
+                } else if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                    timerHandler.postDelayed(resumeAfterUnlock, 180L);
+                } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                    timerHandler.postDelayed(resumeAfterUnlock, 240L);
+                }
+            }
+        };
+        try {
+            android.content.IntentFilter lockFilter = new android.content.IntentFilter();
+            lockFilter.addAction(Intent.ACTION_SCREEN_OFF);
+            lockFilter.addAction(Intent.ACTION_USER_PRESENT);
+            lockFilter.addAction(Intent.ACTION_SCREEN_ON);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                appCtx.registerReceiver(lockReceiverRef[0], lockFilter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                appCtx.registerReceiver(lockReceiverRef[0], lockFilter);
+            }
+            receiverRegistered.set(true);
+        } catch (Exception e) {
+            Log.w(TAG, "Lock receiver registration skipped: " + e.getMessage());
+        }
+
+        startCountdown.run();
 
         String type = data.optString("type", "expense");
         double amount = data.optDouble("amount", 0.0);
         boolean isRepayment = "repayment".equals(type);
-        String counterparty = isRepayment
+        String counterparty = (isRepayment
             ? data.optString("sender", "Someone")
-            : data.optString("recipient", "Merchant").replaceAll("\\s+", " ").trim();
+            : data.optString("recipient", "Merchant")).replaceAll("\\s+", " ").trim();
         String counterpartyHandle = data.optString("counterpartyHandle", "");
 
         TextView titleTv = root.findViewById(R.id.overlayTitle);
         TextView subtitleTv = root.findViewById(R.id.overlaySubtitle);
         TextView closeBtn = root.findViewById(R.id.overlayCloseBtn);
         LinearLayout contactsContainer = root.findViewById(R.id.overlayContactsContainer);
+        TextView sectionLabel = root.findViewById(R.id.overlaySectionLabel);
         LinearLayout chipsList = root.findViewById(R.id.overlayChipsList);
         TextView includeMeChip = root.findViewById(R.id.overlayIncludeMeChip);
         TextView openAppBtn = root.findViewById(R.id.overlayOpenAppBtn);
@@ -143,6 +265,7 @@ public class QuickAddCardBinder {
             public void onViewAttachedToWindow(View v) {}
             @Override
             public void onViewDetachedFromWindow(View v) {
+                unregisterLockReceiver.run();
                 if (timerAnim[0] != null) timerAnim[0].cancel();
                 timerHandler.removeCallbacksAndMessages(null);
             }
@@ -152,64 +275,82 @@ public class QuickAddCardBinder {
             titleTv.setText(String.format(Locale.US, "Received ₹%.2f", amount));
             titleTv.setTextColor(Color.parseColor("#34D399"));
             subtitleTv.setText("From " + counterparty);
-            contactsContainer.setVisibility(View.GONE);
-            openAppBtn.setText("Dismiss");
-            quickAddBtn.setText("Confirm Settlement");
+            if (sectionLabel != null) sectionLabel.setText("ADD TO REPAID BALANCE");
+            if (includeMeChip != null) includeMeChip.setVisibility(View.GONE);
+            openAppBtn.setText("Review");
+            if (timerFill != null) timerFill.setBackgroundColor(Color.parseColor("#34D399"));
         } else {
             titleTv.setText(String.format(Locale.US, "Paid ₹%.2f", amount));
             titleTv.setTextColor(Color.parseColor("#FFFFFF"));
             subtitleTv.setText(counterparty);
+            if (sectionLabel != null) sectionLabel.setText("CONTACTS OR PERSONAL BUDGET");
+            if (includeMeChip != null) includeMeChip.setVisibility(View.VISIBLE);
+            openAppBtn.setText("Edit");
+            if (timerFill != null) timerFill.setBackgroundColor(Color.parseColor("#3B82F6"));
         }
 
         final Set<String> selectedPersonIds = new LinkedHashSet<>();
         final List<JSONObject> contactObjects = new ArrayList<>();
+        final List<TextView> contactChipViews = new ArrayList<>();
         final boolean[] includeMe = new boolean[] { false };
 
-        if (!isRepayment) {
-            JSONArray synced = PaymentDataStore.getSyncedContacts(context);
-            String matchedId = findBestContactMatch(synced, counterparty, counterpartyHandle);
-            if (synced.length() == 0) {
-                contactsContainer.setVisibility(View.GONE);
-                quickAddBtn.setText("Split in App");
-            } else {
-                contactsContainer.setVisibility(View.VISIBLE);
-                chipsList.removeAllViews();
-                for (int i = 0; i < synced.length(); i++) {
-                    JSONObject p = synced.optJSONObject(i);
-                    if (p == null) continue;
-                    String id = p.optString("id", "");
-                    String name = p.optString("name", "");
-                    if (id.isEmpty() || name.isEmpty()) continue;
-                    contactObjects.add(p);
+        JSONArray synced = PaymentDataStore.getSyncedContacts(context);
+        String matchedId = findBestContactMatch(synced, counterparty, counterpartyHandle);
+        if (synced.length() == 0) {
+            contactsContainer.setVisibility(View.GONE);
+            updateQuickActionLabel(quickAddBtn, isRepayment, amount, includeMe[0], selectedPersonIds, contactObjects);
+        } else {
+            contactsContainer.setVisibility(View.VISIBLE);
+            chipsList.removeAllViews();
+            for (int i = 0; i < synced.length(); i++) {
+                JSONObject p = synced.optJSONObject(i);
+                if (p == null) continue;
+                String id = p.optString("id", "");
+                String name = p.optString("name", "");
+                if (id.isEmpty() || name.isEmpty()) continue;
+                contactObjects.add(p);
 
-                    TextView chip = new TextView(context);
-                    String shortName = name.contains(" ") ? name.substring(0, name.indexOf(' ')) : name;
-                    chip.setText(shortName);
-                    chip.setTextSize(12);
-                    chip.setBackgroundResource(R.drawable.overlay_chip_bg);
-                    chip.setGravity(Gravity.CENTER);
-                    int hPad = dpToPx(context, 12);
-                    chip.setPadding(hPad, 0, hPad, 0);
+                TextView chip = new TextView(context);
+                chip.setText(shortChipName(name));
+                chip.setTextSize(12);
+                chip.setBackgroundResource(R.drawable.overlay_chip_bg);
+                chip.setGravity(Gravity.CENTER);
+                int hPad = dpToPx(context, 12);
+                chip.setPadding(hPad, 0, hPad, 0);
 
-                    boolean isPreselected = id.equals(matchedId);
-                    if (isPreselected) {
-                        selectedPersonIds.add(id);
-                        chip.setSelected(true);
-                        chip.setTextColor(Color.parseColor("#FFFFFF"));
+                boolean isPreselected = id.equals(matchedId);
+                if (isPreselected) {
+                    selectedPersonIds.add(id);
+                    chip.setSelected(true);
+                    chip.setTextColor(Color.parseColor("#FFFFFF"));
+                } else {
+                    chip.setSelected(false);
+                    chip.setTextColor(Color.parseColor("#E4E4E7"));
+                }
+
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    dpToPx(context, 32)
+                );
+                lp.setMarginEnd(dpToPx(context, 6));
+                chip.setLayoutParams(lp);
+                contactChipViews.add(chip);
+
+                chip.setOnClickListener(v -> {
+                    nudgeRemainingOnChipAction.run();
+                    if (isRepayment) {
+                        boolean wasSelected = selectedPersonIds.contains(id);
+                        selectedPersonIds.clear();
+                        for (TextView cv : contactChipViews) {
+                            cv.setSelected(false);
+                            cv.setTextColor(Color.parseColor("#E4E4E7"));
+                        }
+                        if (!wasSelected) {
+                            selectedPersonIds.add(id);
+                            chip.setSelected(true);
+                            chip.setTextColor(Color.parseColor("#FFFFFF"));
+                        }
                     } else {
-                        chip.setSelected(false);
-                        chip.setTextColor(Color.parseColor("#E4E4E7"));
-                    }
-
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        dpToPx(context, 32)
-                    );
-                    lp.setMarginEnd(dpToPx(context, 6));
-                    chip.setLayoutParams(lp);
-
-                    chip.setOnClickListener(v -> {
-                        resetTimer.run();
                         if (selectedPersonIds.contains(id)) {
                             selectedPersonIds.remove(id);
                             chip.setSelected(false);
@@ -219,25 +360,29 @@ public class QuickAddCardBinder {
                             chip.setSelected(true);
                             chip.setTextColor(Color.parseColor("#FFFFFF"));
                         }
-                        updateQuickAddButtonLabel(quickAddBtn, selectedPersonIds, contactObjects);
-                    });
+                    }
+                    updateQuickActionLabel(quickAddBtn, isRepayment, amount, includeMe[0], selectedPersonIds, contactObjects);
+                });
 
-                    chipsList.addView(chip);
-                }
+                chipsList.addView(chip);
+            }
 
-                updateQuickAddButtonLabel(quickAddBtn, selectedPersonIds, contactObjects);
+            updateQuickActionLabel(quickAddBtn, isRepayment, amount, includeMe[0], selectedPersonIds, contactObjects);
 
+            if (includeMeChip != null && !isRepayment) {
                 includeMeChip.setOnClickListener(v -> {
-                    resetTimer.run();
+                    nudgeRemainingOnChipAction.run();
                     includeMe[0] = !includeMe[0];
                     includeMeChip.setSelected(includeMe[0]);
                     includeMeChip.setTextColor(Color.parseColor(includeMe[0] ? "#FFFFFF" : "#D4D4D8"));
+                    updateQuickActionLabel(quickAddBtn, false, amount, includeMe[0], selectedPersonIds, contactObjects);
                 });
             }
         }
 
         closeBtn.setOnClickListener(v -> {
             if (!dismissedFlag.compareAndSet(false, true)) return;
+            if (timerAnim[0] != null) timerAnim[0].cancel();
             timerHandler.removeCallbacksAndMessages(null);
             dismissPayment(context, data, isRepayment);
             animateOutAndDismiss(context, root, false, onDismiss);
@@ -245,66 +390,89 @@ public class QuickAddCardBinder {
 
         openAppBtn.setOnClickListener(v -> {
             if (!dismissedFlag.compareAndSet(false, true)) return;
+            if (timerAnim[0] != null) timerAnim[0].cancel();
             timerHandler.removeCallbacksAndMessages(null);
-            if (isRepayment) {
-                dismissPayment(context, data, true);
-                animateOutAndDismiss(context, root, false, onDismiss);
-            } else {
-                if (onDismiss != null) onDismiss.onDismissRequested();
-                launchMainAppWithData(context, data, false);
-            }
+            if (onDismiss != null) onDismiss.onDismissRequested();
+            launchMainAppWithData(context, data, isRepayment);
         });
 
         quickAddBtn.setOnClickListener(v -> {
-            timerHandler.removeCallbacks(hideTask);
             if (isRepayment) {
+                if (selectedPersonIds.isEmpty()) {
+                    if (!dismissedFlag.compareAndSet(false, true)) return;
+                    if (timerAnim[0] != null) timerAnim[0].cancel();
+                    timerHandler.removeCallbacksAndMessages(null);
+                    if (onDismiss != null) onDismiss.onDismissRequested();
+                    launchMainAppWithData(context, data, true);
+                    return;
+                }
                 if (!dismissedFlag.compareAndSet(false, true)) return;
-                if (onDismiss != null) onDismiss.onDismissRequested();
-                launchMainAppWithData(context, data, true);
-                return;
-            }
+                if (timerAnim[0] != null) timerAnim[0].cancel();
+                timerHandler.removeCallbacksAndMessages(null);
 
-            if (contactObjects.isEmpty()) {
-                if (!dismissedFlag.compareAndSet(false, true)) return;
-                if (onDismiss != null) onDismiss.onDismissRequested();
-                launchMainAppWithData(context, data, false);
-                return;
-            }
+                String pid = selectedPersonIds.iterator().next();
+                String personName = findNameById(contactObjects, pid);
+                try {
+                    JSONObject settleObj = new JSONObject();
+                    settleObj.put("id", "s_" + System.currentTimeMillis());
+                    settleObj.put("direction", "received");
+                    settleObj.put("fromPersonId", pid);
+                    settleObj.put("toPersonId", "me");
+                    settleObj.put("amount", amount);
+                    settleObj.put("paymentSource", "Paytm / UPI");
+                    settleObj.put("notes", "Repayment from " + counterparty);
+                    settleObj.put("timestamp", System.currentTimeMillis());
 
-            if (selectedPersonIds.isEmpty()) {
-                Toast.makeText(context, "Select a contact chip above or tap Open App", Toast.LENGTH_SHORT).show();
-                resetTimer.run();
+                    PaymentDataStore.addQueuedQuickSettlement(context, settleObj);
+                    dismissPayment(context, data, true);
+                    MainActivity.notifyQuickExpensesUpdated();
+
+                    Toast.makeText(
+                        context,
+                        String.format(Locale.US, "Added ₹%.2f to %s repaid balance", amount, shortChipName(personName)),
+                        Toast.LENGTH_SHORT
+                    ).show();
+                } catch (Exception e) {
+                    Log.e(TAG, "Error queueing quick settlement", e);
+                }
+                animateOutAndDismiss(context, root, false, onDismiss);
                 return;
             }
 
             if (!dismissedFlag.compareAndSet(false, true)) return;
+            if (timerAnim[0] != null) timerAnim[0].cancel();
             timerHandler.removeCallbacksAndMessages(null);
 
             try {
-                int numPeople = selectedPersonIds.size();
-                int divisor = includeMe[0] ? (numPeople + 1) : numPeople;
-                long totalCents = Math.round(amount * 100);
-                long perCents = Math.floorDiv(totalCents, divisor);
-                long remainderCents = totalCents - (perCents * divisor);
-
-                double myShare = includeMe[0] ? (perCents / 100.0) : 0.0;
+                boolean isPersonal = selectedPersonIds.isEmpty();
                 JSONArray splits = new JSONArray();
                 List<String> chosenNames = new ArrayList<>();
+                double myShare = 0.0;
+                String entryKind = "personal";
+                String splitType = "Personal";
 
-                int idx = 0;
-                for (String pid : selectedPersonIds) {
-                    long cents = perCents + (idx < remainderCents ? 1 : 0);
-                    JSONObject splitObj = new JSONObject();
-                    splitObj.put("personId", pid);
-                    splitObj.put("amountOwed", cents / 100.0);
-                    splits.put(splitObj);
-                    idx++;
+                if (isPersonal) {
+                    myShare = amount;
+                } else {
+                    int numPeople = selectedPersonIds.size();
+                    int divisor = includeMe[0] ? (numPeople + 1) : numPeople;
+                    long totalCents = Math.round(amount * 100);
+                    long perCents = Math.floorDiv(totalCents, divisor);
+                    long remainderCents = totalCents - (perCents * divisor);
 
-                    for (JSONObject c : contactObjects) {
-                        if (pid.equals(c.optString("id"))) {
-                            chosenNames.add(c.optString("name"));
-                            break;
-                        }
+                    myShare = includeMe[0] ? (perCents / 100.0) : 0.0;
+                    entryKind = includeMe[0] ? "split" : "lent";
+                    splitType = includeMe[0] ? "EqualSplit" : "BoughtForPerson";
+
+                    int idx = 0;
+                    for (String pid : selectedPersonIds) {
+                        long cents = perCents + (idx < remainderCents ? 1 : 0);
+                        JSONObject splitObj = new JSONObject();
+                        splitObj.put("personId", pid);
+                        splitObj.put("amountOwed", cents / 100.0);
+                        splits.put(splitObj);
+                        idx++;
+                        chosenNames.add(shortChipName(findNameById(contactObjects, pid)));
                     }
                 }
 
@@ -313,10 +481,10 @@ public class QuickAddCardBinder {
                 expenseObj.put("title", counterparty);
                 expenseObj.put("counterpartyName", counterparty);
                 expenseObj.put("counterpartyHandle", counterpartyHandle);
-                expenseObj.put("entryKind", includeMe[0] ? "split" : "lent");
+                expenseObj.put("entryKind", entryKind);
                 expenseObj.put("totalAmount", amount);
                 expenseObj.put("paidById", "me");
-                expenseObj.put("splitType", includeMe[0] ? "EqualSplit" : "BoughtForPerson");
+                expenseObj.put("splitType", splitType);
                 expenseObj.put("splits", splits);
                 expenseObj.put("category", data.optString("suggestedCategory", "General"));
                 expenseObj.put("paymentSource", "Paytm");
@@ -326,15 +494,12 @@ public class QuickAddCardBinder {
 
                 PaymentDataStore.addQueuedQuickExpense(context, expenseObj);
                 dismissPayment(context, data, false);
-
                 MainActivity.notifyQuickExpensesUpdated();
 
-                String namesJoined = android.text.TextUtils.join(", ", chosenNames);
-                Toast.makeText(
-                    context,
-                    String.format(Locale.US, "Added ₹%.2f to %s", amount, namesJoined),
-                    Toast.LENGTH_SHORT
-                ).show();
+                String toastMsg = isPersonal
+                    ? String.format(Locale.US, "Saved ₹%.2f to My Budget", amount)
+                    : String.format(Locale.US, "Added ₹%.2f (%s)", amount, android.text.TextUtils.join(", ", chosenNames));
+                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Log.e(TAG, "Error queueing quick expense", e);
             }
@@ -342,35 +507,71 @@ public class QuickAddCardBinder {
             animateOutAndDismiss(context, root, false, onDismiss);
         });
 
+        // Horizontal swipe-to-dismiss ONLY: zero timer reset on touch or accidental tap
         final float[] downX = new float[1];
         root.setOnTouchListener((v, event) -> {
             if (dismissedFlag.get()) return false;
-            resetTimer.run();
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 downX[0] = event.getRawX();
+                isDragging[0] = false;
             } else if (action == MotionEvent.ACTION_MOVE) {
                 float dx = event.getRawX() - downX[0];
-                if (Math.abs(dx) > dpToPx(context, 8)) {
+                if (Math.abs(dx) > dpToPx(context, 10)) {
+                    if (!isDragging[0]) {
+                        isDragging[0] = true;
+                        long elapsed = Math.max(0L, android.os.SystemClock.elapsedRealtime() - countdownLastStartAt[0]);
+                        countdownRemainingMs[0] = Math.max(1500L, countdownRemainingMs[0] - elapsed);
+                        timerHandler.removeCallbacks(hideTask);
+                        if (timerAnim[0] != null) timerAnim[0].pause();
+                    }
                     root.setTranslationX(dx);
                     float progress = Math.min(1f, Math.abs(dx) / dpToPx(context, 180));
                     root.setAlpha(Math.max(0.25f, 1f - progress * 0.7f));
                 }
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 float dx = event.getRawX() - downX[0];
-                if (Math.abs(dx) > dpToPx(context, 75)) {
+                if (isDragging[0] && Math.abs(dx) > dpToPx(context, 75)) {
                     if (dismissedFlag.compareAndSet(false, true)) {
+                        unregisterLockReceiver.run();
+                        if (timerAnim[0] != null) timerAnim[0].cancel();
                         timerHandler.removeCallbacksAndMessages(null);
                         dismissPayment(context, data, isRepayment);
                         animateOutAndDismiss(context, root, dx < 0, onDismiss);
                     }
                     return true;
-                } else {
-                    root.animate().translationX(0f).alpha(1f).setDuration(160L).setInterpolator(new DecelerateInterpolator()).start();
+                } else if (isDragging[0]) {
+                    isDragging[0] = false;
+                    root.animate().translationX(0f).alpha(1f).setDuration(150L).setInterpolator(new DecelerateInterpolator()).start();
+                    if (!isLockedPaused[0]) {
+                        countdownLastStartAt[0] = android.os.SystemClock.elapsedRealtime();
+                        timerHandler.removeCallbacks(hideTask);
+                        timerHandler.postDelayed(hideTask, countdownRemainingMs[0]);
+                        if (timerAnim[0] != null) timerAnim[0].resume();
+                    }
                 }
             }
             return false;
         });
+    }
+
+    private static boolean isDeviceLockedOrScreenOff(Context context) {
+        if (context == null) return false;
+        android.os.PowerManager pm = (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) {
+            return true;
+        }
+        android.app.KeyguardManager km = (android.app.KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+        return km != null && km.isKeyguardLocked();
+    }
+
+    private static String findNameById(List<JSONObject> contacts, String pid) {
+        for (JSONObject c : contacts) {
+            if (pid != null && pid.equals(c.optString("id"))) {
+                return c.optString("name", "Tab");
+            }
+        }
+        return "Tab";
     }
 
     private static String findBestContactMatch(JSONArray contacts, String rawCounterparty, String rawHandle) {
@@ -381,7 +582,6 @@ public class QuickAddCardBinder {
         String cleanCp = cp.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
         String cleanHandle = handle.toLowerCase(Locale.US).replaceAll("[^a-z0-9]", "");
 
-        // 1. Exact phone 10-digit suffix match (only if handle itself is phone/VPA-digits)
         String handleDigits = handle.replaceAll("[^0-9]", "");
         if (handleDigits.length() >= 10) {
             String last10 = handleDigits.substring(handleDigits.length() - 10);
@@ -395,7 +595,6 @@ public class QuickAddCardBinder {
             }
         }
 
-        // 2. Masked VPA suffix match (e.g. *7113@wahdfcbank -> phone ends with 7113 if unique)
         if (handle.startsWith("*") || combinedRaw.contains("@")) {
             java.util.regex.Matcher m4 = java.util.regex.Pattern.compile("\\*?([0-9]{4})@").matcher(combinedRaw);
             if (m4.find()) {
@@ -415,7 +614,6 @@ public class QuickAddCardBinder {
             }
         }
 
-        // 3. Exact UPI ID match
         for (int i = 0; i < contacts.length(); i++) {
             JSONObject c = contacts.optJSONObject(i);
             if (c == null) continue;
@@ -425,12 +623,10 @@ public class QuickAddCardBinder {
             }
         }
 
-        // Never fuzzy-match well-known e-commerce / delivery / commercial brands to personal contacts
         if (KNOWN_COMMERCIAL_MERCHANTS.contains(cleanCp)) {
             return null;
         }
 
-        // 4. Learned payment aliases match (requires >= 4 chars & non-generic token)
         for (int i = 0; i < contacts.length(); i++) {
             JSONObject c = contacts.optJSONObject(i);
             if (c == null) continue;
@@ -448,7 +644,6 @@ public class QuickAddCardBinder {
             }
         }
 
-        // 5. Name / First name / Phonetic match
         if (cleanCp.length() < 3) return null;
         String phoneticCp = cleanCp.replace("h", "");
 
@@ -475,25 +670,37 @@ public class QuickAddCardBinder {
         return null;
     }
 
-    private static void updateQuickAddButtonLabel(TextView btn, Set<String> selectedIds, List<JSONObject> contacts) {
-        if (selectedIds.isEmpty()) {
-            btn.setText("Quick Add");
-            btn.setAlpha(0.75f);
+    private static void updateQuickActionLabel(
+        TextView btn, boolean isRepayment, double amount, boolean includeMe,
+        Set<String> selectedIds, List<JSONObject> contacts
+    ) {
+        btn.setAlpha(1.0f);
+        if (isRepayment) {
+            if (selectedIds.isEmpty()) {
+                btn.setText("Review in App");
+                btn.setAlpha(0.85f);
+            } else {
+                String name = shortChipName(findNameById(contacts, selectedIds.iterator().next()));
+                btn.setText("Credit to " + name);
+            }
             return;
         }
-        btn.setAlpha(1.0f);
-        if (selectedIds.size() == 1) {
-            String pid = selectedIds.iterator().next();
-            for (JSONObject c : contacts) {
-                if (pid.equals(c.optString("id"))) {
-                    String name = c.optString("name", "Tab");
-                    String first = name.contains(" ") ? name.substring(0, name.indexOf(' ')) : name;
-                    btn.setText("Add to " + first);
-                    return;
-                }
-            }
+
+        if (selectedIds.isEmpty()) {
+            btn.setText(String.format(Locale.US, "My Budget (₹%.0f)", amount));
+            return;
         }
-        btn.setText("Add (" + selectedIds.size() + ")");
+        if (selectedIds.size() == 1) {
+            String first = shortChipName(findNameById(contacts, selectedIds.iterator().next()));
+            if (includeMe) {
+                btn.setText(String.format(Locale.US, "Split %s (₹%.0f)", first, amount / 2.0));
+            } else {
+                btn.setText("Lent to " + first);
+            }
+            return;
+        }
+        int divisor = includeMe ? (selectedIds.size() + 1) : selectedIds.size();
+        btn.setText(String.format(Locale.US, "Split %d (₹%.0f/ea)", selectedIds.size(), amount / divisor));
     }
 
     private static void dismissPayment(Context context, JSONObject data, boolean isRepayment) {
@@ -512,22 +719,18 @@ public class QuickAddCardBinder {
             openIntent.putExtra("paytm_type", "repayment");
             openIntent.putExtra("paytm_amount", data.optDouble("amount", 0.0));
             openIntent.putExtra("paytm_sender", data.optString("sender", "Someone"));
-            openIntent.putExtra("paytm_handle", data.optString("counterpartyHandle", ""));
-            openIntent.putExtra("paytm_note", data.optString("rawText", ""));
-            openIntent.putExtra("paytm_postTime", data.optLong("postTime", 0L));
         } else {
             openIntent.putExtra("paytm_amount", data.optDouble("amount", 0.0));
             openIntent.putExtra("paytm_recipient", data.optString("recipient", "Merchant"));
-            openIntent.putExtra("paytm_handle", data.optString("counterpartyHandle", ""));
-            openIntent.putExtra("paytm_txnId", data.optString("txnId", ""));
             openIntent.putExtra("paytm_category", data.optString("suggestedCategory", "General"));
-            openIntent.putExtra("paytm_note", data.optString("rawText", ""));
-            openIntent.putExtra("paytm_postTime", data.optLong("postTime", 0L));
+            openIntent.putExtra("paytm_txnId", data.optString("txnId", ""));
         }
+        openIntent.putExtra("paytm_handle", data.optString("counterpartyHandle", ""));
+        openIntent.putExtra("paytm_note", data.optString("rawText", ""));
+        openIntent.putExtra("paytm_postTime", data.optLong("postTime", 0L));
         openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         context.startActivity(openIntent);
     }
 

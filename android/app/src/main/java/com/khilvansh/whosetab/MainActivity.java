@@ -55,6 +55,7 @@ public class MainActivity extends AppCompatActivity {
     private float cutoutLeftDp = 0f;
     private float cutoutRightDp = 0f;
     private String pendingContactPickTag = "";
+    private android.content.BroadcastReceiver toastLockReceiver = null;
 
     private final ActivityResultLauncher<Intent> contactPickerLauncher =
         registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -224,6 +225,53 @@ public class MainActivity extends AppCompatActivity {
 
         webView.loadUrl("file:///android_asset/web/index.html");
         UpdateManager.checkSilentlyOnLaunch(this);
+        registerToastLockReceiver();
+    }
+
+    private boolean isDeviceLocked() {
+        android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+        if (pm != null && !pm.isInteractive()) return true;
+        android.app.KeyguardManager km = (android.app.KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        return km != null && km.isKeyguardLocked();
+    }
+
+    private void registerToastLockReceiver() {
+        if (toastLockReceiver != null) return;
+        toastLockReceiver = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(android.content.Context ctx, Intent intent) {
+                if (intent == null || webView == null || !isWebPageLoaded) return;
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                    webView.post(() -> webView.evaluateJavascript(
+                        "if(window.app && window.app.pauseActiveToasts) window.app.pauseActiveToasts();",
+                        null
+                    ));
+                } else if (Intent.ACTION_USER_PRESENT.equals(action) || Intent.ACTION_SCREEN_ON.equals(action)) {
+                    webView.postDelayed(() -> {
+                        if (isActivityForeground && !isDeviceLocked() && webView != null) {
+                            webView.evaluateJavascript(
+                                "if(window.app && window.app.resumeActiveToasts) window.app.resumeActiveToasts();",
+                                null
+                            );
+                        }
+                    }, 180L);
+                }
+            }
+        };
+        android.content.IntentFilter filter = new android.content.IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(toastLockReceiver, filter, RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(toastLockReceiver, filter);
+            }
+        } catch (Exception ignored) {
+            toastLockReceiver = null;
+        }
     }
 
     private void applyCutoutCssVars() {
@@ -278,11 +326,15 @@ public class MainActivity extends AppCompatActivity {
         if (webView != null) {
             webView.post(() -> {
                 drainNativeQuickExpenses();
+                String resumeJs = !isDeviceLocked()
+                    ? "  if(window.app.resumeActiveToasts) window.app.resumeActiveToasts(); "
+                    : "";
                 webView.evaluateJavascript(
                     "if(window.app){ " +
                     "  if(window.app.checkScannerStatus) window.app.checkScannerStatus(); " +
                     "  if(window.app.checkInitialSetup) window.app.checkInitialSetup(); " +
                     "  if(window.app.checkPendingPayment) window.app.checkPendingPayment(); " +
+                    resumeJs +
                     "}",
                     null
                 );
@@ -581,6 +633,10 @@ public class MainActivity extends AppCompatActivity {
     protected void onPause() {
         isActivityForeground = false;
         if (webView != null) {
+            webView.evaluateJavascript(
+                "if(window.app && window.app.pauseActiveToasts) window.app.pauseActiveToasts();",
+                null
+            );
             webView.onPause();
             webView.pauseTimers();
         }
@@ -589,6 +645,12 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (toastLockReceiver != null) {
+            try {
+                unregisterReceiver(toastLockReceiver);
+            } catch (Exception ignored) {}
+            toastLockReceiver = null;
+        }
         if (activeInstance == this) {
             activeInstance = null;
         }
@@ -598,7 +660,7 @@ public class MainActivity extends AppCompatActivity {
     private void drainNativeQuickExpenses() {
         if (webView == null || !isWebPageLoaded) return;
         webView.post(() -> webView.evaluateJavascript(
-            "if(window.app && typeof window.app.drainQueuedNativeExpenses === 'function'){ window.app.drainQueuedNativeExpenses(); }",
+            "if(window.app){ if(typeof window.app.drainQueuedNativeExpenses === 'function') window.app.drainQueuedNativeExpenses(); if(typeof window.app.drainQueuedNativeSettlements === 'function') window.app.drainQueuedNativeSettlements(); }",
             null
         ));
     }

@@ -20,6 +20,7 @@ public class PaymentDataStore {
 
     private static final String KEY_SYNCED_CONTACTS = "synced_contacts_json";
     private static final String KEY_QUEUED_QUICK_EXPENSES = "queued_quick_expenses_json";
+    private static final String KEY_QUEUED_QUICK_SETTLEMENTS = "queued_quick_settlements_json";
     private static final String KEY_RECENT_DETECTIONS = "recent_detected_events_json";
     private static final String KEY_PENDING_UNLOCK_POPUP = "pending_unlock_popup_json";
     public static final String KEY_DETECTION_MODE = "payment_detection_mode"; // "overlay" | "open_app" | "notification"
@@ -290,6 +291,29 @@ public class PaymentDataStore {
         }
     }
 
+    public static synchronized void addQueuedQuickSettlement(Context context, JSONObject settlement) {
+        if (context == null || settlement == null) return;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_QUEUED_QUICK_SETTLEMENTS, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            arr.put(settlement);
+            prefs.edit().putString(KEY_QUEUED_QUICK_SETTLEMENTS, arr.toString()).apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static synchronized JSONArray consumeQueuedQuickSettlements(Context context) {
+        if (context == null) return new JSONArray();
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String raw = prefs.getString(KEY_QUEUED_QUICK_SETTLEMENTS, "[]");
+        prefs.edit().putString(KEY_QUEUED_QUICK_SETTLEMENTS, "[]").apply();
+        try {
+            return new JSONArray(raw);
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
     public static synchronized String getDetectionMode(Context context) {
         if (context == null) return "overlay";
         SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
@@ -361,6 +385,7 @@ public class PaymentDataStore {
             .remove(KEY_DISMISSED_PAYMENTS)
             .remove(KEY_DISMISSED_REPAYMENTS)
             .putString(KEY_QUEUED_QUICK_EXPENSES, "[]")
+            .putString(KEY_QUEUED_QUICK_SETTLEMENTS, "[]")
             .putString(KEY_RECENT_DETECTIONS, "[]")
             .apply();
     }

@@ -161,6 +161,15 @@
                 <span class="hero-meta-dot" aria-hidden="true">•</span>
                 <span class="hero-meta" id="heroExpenseCount">0 entries</span>
               </div>
+              <button type="button" id="budgetHeroBtn" class="hero-budget-row">
+                <div class="hero-budget-top">
+                  <span class="hero-budget-label" id="heroBudgetLabel">Monthly Spend</span>
+                  <span class="hero-budget-val tabular" id="heroBudgetValue">Set Budget</span>
+                </div>
+                <div class="hero-budget-track">
+                  <div class="hero-budget-fill" id="heroBudgetFill" style="width: 0%"></div>
+                </div>
+              </button>
             </div>
 
             <!-- Section: Active Balances -->
@@ -189,6 +198,7 @@
               </div>
               <div class="segmented-mini" role="tablist">
                 <button type="button" class="seg-mini-btn active" data-act-filter="all">All</button>
+                <button type="button" class="seg-mini-btn" data-act-filter="personal">Spent</button>
                 <button type="button" class="seg-mini-btn" data-act-filter="lent">Lent</button>
                 <button type="button" class="seg-mini-btn" data-act-filter="borrowed">Owe</button>
                 <button type="button" class="seg-mini-btn" data-act-filter="repayment">Settled</button>
@@ -361,7 +371,7 @@
             <div class="grouped-list settings-group">
               <div class="settings-row">
                 <div class="settings-row-info">
-                  <span class="row-title">Version <span id="appVersionDisplay" class="text-muted">v1.3.2</span></span>
+                  <span class="row-title">Version <span id="appVersionDisplay" class="text-muted">v1.4.0</span></span>
                   <span class="row-subtitle" id="updateStatusNotice">Stored locally on device</span>
                 </div>
                 <button type="button" id="checkForUpdatesBtn" class="btn-status-action">Check</button>
@@ -426,12 +436,15 @@
           <div class="qt-amount tabular" id="qtAmountTitle">Paid ₹0.00</div>
           <div class="qt-merchant" id="qtSubtitle">Merchant</div>
         </div>
-        <button type="button" id="qtCloseBtn" class="qt-close-btn" aria-label="Dismiss">✕</button>
+        <div class="qt-header-actions">
+          <button type="button" id="qtSplitMePill" class="qt-mini-pill">Split w/ me</button>
+          <button type="button" id="qtCloseBtn" class="qt-close-btn" aria-label="Dismiss">✕</button>
+        </div>
       </div>
       <div id="qtContactsRow" class="qt-chips-scroll"></div>
       <div class="qt-actions">
         <button type="button" id="qtSecondaryBtn" class="qt-btn qt-btn-secondary">Edit</button>
-        <button type="button" id="qtPrimaryBtn" class="qt-btn qt-btn-primary">Quick Add</button>
+        <button type="button" id="qtPrimaryBtn" class="qt-btn qt-btn-primary">My Budget</button>
       </div>
       <div class="toast-countdown-track">
         <div id="qtCountdownFill" class="toast-countdown-fill"></div>
@@ -582,11 +595,17 @@
             <h3 class="sheet-title" id="actionPersonName">Contact</h3>
             <span class="text-xs text-muted" id="actionPersonMeta">Roommate</span>
           </div>
-          <div class="action-person-bal tabular" id="actionPersonBalance">₹0.00</div>
+          <div class="balance-stack">
+            <div class="action-person-bal tabular" id="actionPersonBalance">₹0.00</div>
+            <div class="action-repaid-sub tabular hidden" id="actionPersonRepaid">Repaid ₹0.00</div>
+          </div>
         </div>
 
         <div id="actionPersonHistoryWrap" class="mt-3 hidden">
-          <div class="text-xs text-muted uppercase-label mb-1">Recent with contact</div>
+          <div class="label-row mb-1">
+            <span class="text-xs text-muted uppercase-label">History with contact</span>
+            <button type="button" class="btn-link-xs hidden" id="actionToggleHistoryBtn">Show all</button>
+          </div>
           <div id="actionPersonHistory" class="grouped-list"></div>
         </div>
 
@@ -692,8 +711,9 @@
         <form id="snapExpenseForm" novalidate>
           <div id="snapFormError" class="form-error-banner hidden" role="alert"></div>
 
-          <!-- Entry Kind Switcher: Split / Lent / Borrowed -->
-          <div class="segmented-bar entry-mode-bar" id="entryKindBar" role="tablist">
+          <!-- Entry Kind Switcher: Spent / Split / Lent / Borrowed -->
+          <div class="segmented-bar cols-4 entry-mode-bar" id="entryKindBar" role="tablist">
+            <button type="button" class="seg-option" data-kind="personal">Spent</button>
             <button type="button" class="seg-option active" data-kind="split">Split</button>
             <button type="button" class="seg-option" data-kind="lent">Lent</button>
             <button type="button" class="seg-option" data-kind="borrowed">Borrowed</button>
@@ -1020,6 +1040,40 @@
       </div>
     </div>
 
+    <!-- SHEET: MONTHLY BUDGET & TOP SHOPS -->
+    <div id="budgetModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+      <div class="modal-sheet">
+        <div class="sheet-handle"></div>
+        <div class="modal-header">
+          <div>
+            <span class="eyebrow-tag" id="budgetMonthTitle">Monthly Budget</span>
+            <h3 class="sheet-title mt-1">Spend &amp; Shops</h3>
+          </div>
+          <button type="button" id="closeBudgetModalBtn" class="btn-close" aria-label="Close">✕</button>
+        </div>
+
+        <form id="budgetForm" class="budget-target-form">
+          <div class="compact-amount-field" style="flex:1;">
+            <span class="compact-prefix">₹</span>
+            <input type="number" id="budgetTargetInput" class="compact-num-input tabular" placeholder="Monthly budget (e.g. 4000)" step="any" inputmode="decimal">
+          </div>
+          <button type="submit" class="btn btn-primary" style="height:42px;padding:0 16px;">Save</button>
+        </form>
+
+        <div id="budgetSummaryCard" class="breakdown-panel mt-3"></div>
+
+        <div class="mt-3">
+          <div class="text-xs text-muted uppercase-label mb-1">Frequent Shops</div>
+          <div id="budgetShopsList" class="grouped-list"></div>
+        </div>
+
+        <div class="mt-3">
+          <div class="text-xs text-muted uppercase-label mb-1">Categories</div>
+          <div id="budgetCategoriesList" class="grouped-list"></div>
+        </div>
+      </div>
+    </div>
+
     <!-- SHEET: APP UPDATE -->
     <div id="updateModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
       <div class="modal-sheet">
@@ -1029,7 +1083,7 @@
           <button type="button" id="closeUpdateModalBtn" class="btn-close">✕</button>
         </div>
         <div>
-          <div class="row-title" id="updateVersionTitle">WhoseTab v1.3.2</div>
+          <div class="row-title" id="updateVersionTitle">WhoseTab v1.4.0</div>
           <div class="changelog-box mt-2" id="updateReleaseNotes">Improvements and bug fixes.</div>
 
           <div id="updateProgressContainer" class="mt-3 hidden">

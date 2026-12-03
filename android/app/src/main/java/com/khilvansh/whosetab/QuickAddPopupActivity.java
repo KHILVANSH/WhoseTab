@@ -102,8 +102,24 @@ public class QuickAddPopupActivity extends AppCompatActivity {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (event != null && event.getAction() == MotionEvent.ACTION_OUTSIDE) {
-            finish();
-            overridePendingTransition(0, 0);
+            View root = findViewById(R.id.overlayCardRoot);
+            if (root != null) {
+                root.animate().cancel();
+                root.animate()
+                    .translationX(QuickAddCardBinder.dpToPx(this, 320))
+                    .alpha(0f)
+                    .setDuration(150L)
+                    .withEndAction(() -> {
+                        if (!isFinishing()) {
+                            finish();
+                            overridePendingTransition(0, 0);
+                        }
+                    })
+                    .start();
+            } else {
+                finish();
+                overridePendingTransition(0, 0);
+            }
             return true;
         }
         return super.onTouchEvent(event);

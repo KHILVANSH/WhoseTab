@@ -50,6 +50,12 @@ public class WebAppInterface {
     }
 
     @JavascriptInterface
+    public String consumeQueuedQuickSettlements() {
+        JSONArray arr = PaymentDataStore.consumeQueuedQuickSettlements(activity);
+        return arr != null ? arr.toString() : "[]";
+    }
+
+    @JavascriptInterface
     public void pickPhoneContact(String requestTag) {
         if (activity instanceof MainActivity) {
             ((MainActivity) activity).launchPhoneContactPicker(requestTag);

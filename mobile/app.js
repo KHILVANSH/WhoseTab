@@ -47,9 +47,17 @@ class WhoseTabApp {
     this.modalCloseTimers = new WeakMap();
     this.toastCloseTimer = null;
     this.quickToastAutoTimer = null;
+    this.quickToastEndAt = 0;
+    this.quickToastPaused = false;
+    this.quickToastRemainingMs = 8500;
     this.updateToastTimer = null;
+    this.updateToastEndAt = 0;
+    this.updateToastPaused = false;
+    this.updateToastRemainingMs = 7000;
     this.updateToastCloseTimer = null;
     this.pendingUpdateInfo = null;
+    this.toastIncludeMe = false;
+    this.showFullPersonHistory = false;
 
     this.ledger = this.loadLedger();
 
@@ -58,6 +66,7 @@ class WhoseTabApp {
     this.initAppVersion();
     this.syncContactsToNative();
     this.drainQueuedNativeExpenses();
+    this.drainQueuedNativeSettlements();
     this.bindEvents();
     this.checkScannerStatus();
     this.checkInitialSetup();
@@ -75,6 +84,7 @@ class WhoseTabApp {
       expenses: [],
       settlements: [],
       savedShops: [],
+      budget: { monthlyLimit: 0 },
       settings: { theme: 'dark' }
     };
 
@@ -92,6 +102,7 @@ class WhoseTabApp {
             expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
             settlements: Array.isArray(parsed.settlements) ? parsed.settlements : [],
             savedShops: Array.isArray(parsed.savedShops) ? parsed.savedShops : [],
+            budget: { monthlyLimit: parseFloat(parsed.budget?.monthlyLimit) || 0 },
             settings: parsed.settings || { theme: 'dark' }
           };
         }
@@ -190,26 +201,71 @@ class WhoseTabApp {
 
     items.forEach(item => {
       if (!item || !item.id || existingIds.has(item.id)) return;
+      const kind = item.entryKind || (item.splitType === 'Personal' ? 'personal' : (item.splitType === 'EqualSplit' ? 'split' : 'lent'));
       const expense = {
         id: item.id,
         title: item.title || 'Payment',
         counterpartyName: item.counterpartyName || item.title || '',
         counterpartyHandle: item.counterpartyHandle || '',
-        entryKind: item.entryKind || (item.splitType === 'EqualSplit' ? 'split' : 'lent'),
+        entryKind: kind,
         totalAmount: parseFloat(item.totalAmount) || 0,
         paidById: 'me',
-        splitType: item.splitType || 'BoughtForPerson',
+        splitType: item.splitType || (kind === 'personal' ? 'Personal' : 'BoughtForPerson'),
         splits: Array.isArray(item.splits) ? item.splits : [],
         category: item.category || 'General',
         paymentSource: item.paymentSource || 'Paytm',
         date: item.timestamp ? new Date(item.timestamp).toISOString() : new Date().toISOString(),
         myShare: parseFloat(item.myShare) || 0
       };
-      if (expense.totalAmount > 0 && expense.splits.length > 0) {
+      if (expense.totalAmount > 0 && (expense.splits.length > 0 || expense.entryKind === 'personal')) {
         this.ledger.expenses.unshift(expense);
         existingIds.add(item.id);
         addedCount++;
       }
+    });
+
+    if (addedCount > 0) {
+      this.saveLedger();
+    }
+  }
+
+  drainQueuedNativeSettlements() {
+    if (window.AndroidBridge && window.AndroidBridge.consumeQueuedQuickSettlements) {
+      try {
+        const raw = window.AndroidBridge.consumeQueuedQuickSettlements();
+        if (raw && raw.length > 2) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr) && arr.length > 0) {
+            this.applyNativeQuickSettlements(arr);
+          }
+        }
+      } catch (e) {
+        console.error('Failed to drain quick settlements', e);
+      }
+    }
+  }
+
+  applyNativeQuickSettlements(items) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    let addedCount = 0;
+    const existingIds = new Set(this.ledger.settlements.map(s => s.id));
+
+    items.forEach(item => {
+      if (!item || !item.id || existingIds.has(item.id)) return;
+      const amt = parseFloat(item.amount) || 0;
+      if (amt <= 0 || !item.fromPersonId) return;
+      this.ledger.settlements.push({
+        id: item.id,
+        direction: item.direction || 'received',
+        fromPersonId: item.fromPersonId,
+        toPersonId: item.toPersonId || 'me',
+        amount: amt,
+        date: item.timestamp ? new Date(item.timestamp).toISOString() : new Date().toISOString(),
+        paymentSource: item.paymentSource || 'Paytm / UPI',
+        notes: item.notes || 'Repayment'
+      });
+      existingIds.add(item.id);
+      addedCount++;
     });
 
     if (addedCount > 0) {
@@ -240,6 +296,10 @@ class WhoseTabApp {
       heroOweSummary: document.getElementById('heroOweSummary'),
       heroExpenseCount: document.getElementById('heroExpenseCount'),
       heroAddBtn: document.getElementById('heroAddBtn'),
+      budgetHeroBtn: document.getElementById('budgetHeroBtn'),
+      heroBudgetLabel: document.getElementById('heroBudgetLabel'),
+      heroBudgetValue: document.getElementById('heroBudgetValue'),
+      heroBudgetFill: document.getElementById('heroBudgetFill'),
       dashboardBalActiveBtn: document.getElementById('dashboardBalActiveBtn'),
       dashboardBalAllBtn: document.getElementById('dashboardBalAllBtn'),
       expenseCountBadge: document.getElementById('expenseCountBadge'),
@@ -275,6 +335,7 @@ class WhoseTabApp {
       inAppQuickToast: document.getElementById('inAppQuickToast'),
       qtAmountTitle: document.getElementById('qtAmountTitle'),
       qtSubtitle: document.getElementById('qtSubtitle'),
+      qtSplitMePill: document.getElementById('qtSplitMePill'),
       qtCloseBtn: document.getElementById('qtCloseBtn'),
       qtContactsRow: document.getElementById('qtContactsRow'),
       qtSecondaryBtn: document.getElementById('qtSecondaryBtn'),
@@ -312,7 +373,9 @@ class WhoseTabApp {
       actionPersonName: document.getElementById('actionPersonName'),
       actionPersonMeta: document.getElementById('actionPersonMeta'),
       actionPersonBalance: document.getElementById('actionPersonBalance'),
+      actionPersonRepaid: document.getElementById('actionPersonRepaid'),
       actionPersonHistoryWrap: document.getElementById('actionPersonHistoryWrap'),
+      actionToggleHistoryBtn: document.getElementById('actionToggleHistoryBtn'),
       actionPersonHistory: document.getElementById('actionPersonHistory'),
       actionSplitBtn: document.getElementById('actionSplitBtn'),
       actionLentBtn: document.getElementById('actionLentBtn'),
@@ -424,6 +487,15 @@ class WhoseTabApp {
       shopLocationStatus: document.getElementById('shopLocationStatus'),
       shopResultsList: document.getElementById('shopResultsList'),
 
+      budgetModal: document.getElementById('budgetModal'),
+      closeBudgetModalBtn: document.getElementById('closeBudgetModalBtn'),
+      budgetMonthTitle: document.getElementById('budgetMonthTitle'),
+      budgetForm: document.getElementById('budgetForm'),
+      budgetTargetInput: document.getElementById('budgetTargetInput'),
+      budgetSummaryCard: document.getElementById('budgetSummaryCard'),
+      budgetShopsList: document.getElementById('budgetShopsList'),
+      budgetCategoriesList: document.getElementById('budgetCategoriesList'),
+
       updateModal: document.getElementById('updateModal'),
       closeUpdateModalBtn: document.getElementById('closeUpdateModalBtn'),
       updateVersionTitle: document.getElementById('updateVersionTitle'),
@@ -470,7 +542,7 @@ class WhoseTabApp {
         }
       } catch (e) {}
     }
-    this.dom.appVersionDisplay.textContent = 'v1.3.2';
+    this.dom.appVersionDisplay.textContent = 'v1.4.0';
   }
 
   // ================= SCANNER STATUS & PERMISSIONS =================
@@ -603,6 +675,7 @@ class WhoseTabApp {
       settleModal: () => this.closeModalElement(this.dom.settleModal),
       confirmRepaymentModal: () => this.closeConfirmRepaymentModal(),
       shopLocationModal: () => this.closeShopLocationModal(),
+      budgetModal: () => this.closeBudgetModal(),
       updateModal: () => this.closeModalElement(this.dom.updateModal)
     };
 
@@ -902,6 +975,22 @@ class WhoseTabApp {
     });
 
     this.initModalSwipeToDismiss();
+    this.initToastSwipeToDismiss();
+
+    // Budget Sheet Events
+    this.dom.budgetHeroBtn?.addEventListener('click', () => this.openBudgetModal());
+    this.dom.closeBudgetModalBtn?.addEventListener('click', () => this.closeBudgetModal());
+    this.dom.budgetModal?.addEventListener('click', (e) => {
+      if (e.target === this.dom.budgetModal) this.closeBudgetModal();
+    });
+    this.dom.budgetForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const val = parseFloat(this.dom.budgetTargetInput?.value || '0') || 0;
+      if (!this.ledger.budget) this.ledger.budget = { monthlyLimit: 0 };
+      this.ledger.budget.monthlyLimit = Math.max(0, Math.round(val * 100) / 100);
+      this.saveLedger();
+      this.renderBudgetModal();
+    });
 
     // Bottom Navigation with directional slide transitions
     const navList = Array.from(this.dom.navItems);
@@ -928,10 +1017,20 @@ class WhoseTabApp {
 
     // In-App Quick Toast Actions
     this.dom.qtCloseBtn?.addEventListener('click', () => this.hideInAppQuickToast(true));
+    this.dom.qtSplitMePill?.addEventListener('click', () => {
+      this.nudgeQuickToastTimer();
+      this.toastIncludeMe = !this.toastIncludeMe;
+      this.dom.qtSplitMePill.classList.toggle('selected', this.toastIncludeMe);
+      this.updateQuickToastButton();
+    });
     this.dom.qtSecondaryBtn?.addEventListener('click', () => {
-      if (this.detectedPaytmData) {
-        const d = this.detectedPaytmData;
-        this.hideInAppQuickToast(false);
+      if (!this.detectedPaytmData) return;
+      const d = this.detectedPaytmData;
+      const isRepay = d.type === 'repayment';
+      this.hideInAppQuickToast(false);
+      if (isRepay) {
+        this.openConfirmRepaymentModal(d);
+      } else {
         this.openSnapModalWithPaytm(d);
       }
     });
@@ -996,6 +1095,10 @@ class WhoseTabApp {
     this.dom.actionShareSummaryBtn?.addEventListener('click', () => {
       const pid = this.activeActionPersonId;
       if (pid) this.sharePersonSummary(pid);
+    });
+    this.dom.actionToggleHistoryBtn?.addEventListener('click', () => {
+      this.showFullPersonHistory = !this.showFullPersonHistory;
+      if (this.activeActionPersonId) this.openPersonActionsModal(this.activeActionPersonId);
     });
     this.dom.actionEditPersonBtn?.addEventListener('click', () => {
       const pid = this.activeActionPersonId;
@@ -1155,13 +1258,19 @@ class WhoseTabApp {
       this.checkScannerStatus();
       this.checkInitialSetup();
       this.drainQueuedNativeExpenses();
+      this.drainQueuedNativeSettlements();
       this.checkClipboardForPaytm();
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        this.pauseActiveToasts();
+      } else {
         this.drainQueuedNativeExpenses();
+        this.drainQueuedNativeSettlements();
         this.checkPendingPayment();
+        this.checkPendingUpdatePrompts();
+        this.resumeActiveToasts();
       }
     });
   }
@@ -1556,6 +1665,7 @@ class WhoseTabApp {
   parsePaytmString(text) {
     if (!text || text.length < 5 || text.length > 300) return null;
     if (/\/(?:g|gm|kg|mo|yr|unit|day|hr)/i.test(text)) return null;
+    if (/\b(?:cashback|deal|offer|discount|coupon|voucher|win up to|flat rs|flat ₹|otp|declined|failed|will stop)\b/i.test(text)) return null;
     const regex = /(?:paid|sent|transfer of|debited|rs\.?|inr|₹)\s*(?:rs\.?|inr|₹)?\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]{1,2})?)/i;
     const match = text.match(regex);
     if (!match) return null;
@@ -1576,126 +1686,325 @@ class WhoseTabApp {
   }
 
   // ================= BOTTOM-RIGHT IN-APP QUICK TOAST & UPDATE TOAST =================
-  startToastCountdownBar(fillEl, durationMs) {
-    if (!fillEl) return;
-    fillEl.style.animation = 'none';
-    if (typeof fillEl.offsetWidth === 'number') void fillEl.offsetWidth;
-    fillEl.style.animation = `toastTimerShrink ${durationMs}ms linear forwards`;
+  formatShortName(name) {
+    const cleaned = String(name || 'Tab').replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    const first = (cleaned || String(name || 'Tab')).split(/\s+/)[0] || 'Tab';
+    return first.length > 14 ? first.slice(0, 13) + '.' : first;
   }
 
-  resetQuickToastTimer() {
-    if (this.quickToastAutoTimer) clearTimeout(this.quickToastAutoTimer);
-    const DURATION_MS = 12000;
-    this.startToastCountdownBar(this.dom.qtCountdownFill, DURATION_MS);
-    this.quickToastAutoTimer = setTimeout(() => {
+  initToastSwipeToDismiss() {
+    const bindSwipe = (el, onDismiss) => {
+      if (!el) return;
+      let startX = 0;
+      let dragging = false;
+      el.addEventListener('touchstart', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        startX = e.touches[0].clientX;
+        dragging = false;
+      }, { passive: true });
+      el.addEventListener('touchmove', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const dx = e.touches[0].clientX - startX;
+        if (!dragging && Math.abs(dx) > 10) {
+          dragging = true;
+          el.style.transition = 'none';
+        }
+        if (dragging && dx > 0) {
+          el.style.transform = `translateX(${dx}px)`;
+          el.style.opacity = String(Math.max(0.25, 1 - dx / 220));
+        }
+      }, { passive: true });
+      const endSwipe = (e) => {
+        if (!dragging) return;
+        dragging = false;
+        const endX = (e.changedTouches && e.changedTouches[0]?.clientX) ?? startX;
+        const dx = endX - startX;
+        el.style.transition = '';
+        if (dx > 75) {
+          el.style.transform = '';
+          el.style.opacity = '';
+          onDismiss();
+        } else {
+          el.style.transform = '';
+          el.style.opacity = '';
+        }
+      };
+      el.addEventListener('touchend', endSwipe, { passive: true });
+      el.addEventListener('touchcancel', endSwipe, { passive: true });
+    };
+
+    bindSwipe(this.dom.inAppQuickToast, () => this.hideInAppQuickToast(true));
+    bindSwipe(this.dom.inAppUpdateToast, () => this.hideInAppUpdateToast());
+  }
+
+  startToastCountdownBar(fillEl, durationMs, startScale = 1) {
+    if (!fillEl) return;
+    const DURATION = Math.max(500, durationMs);
+    fillEl.style.animation = 'none';
+    if (typeof fillEl.offsetWidth === 'number') void fillEl.offsetWidth;
+    fillEl.style.setProperty('--toast-start-scale', String(startScale));
+    fillEl.style.transform = `scaleX(${startScale})`;
+    fillEl.style.animation = `toastTimerShrink ${DURATION}ms linear forwards`;
+  }
+
+  freezeToastCountdownBar(fillEl, scale) {
+    if (!fillEl) return;
+    const clamped = Math.max(0.05, Math.min(1, scale));
+    fillEl.style.animation = 'none';
+    fillEl.style.setProperty('--toast-start-scale', String(clamped));
+    fillEl.style.transform = `scaleX(${clamped})`;
+  }
+
+  pauseActiveToasts() {
+    if (this.quickToastAutoTimer && !this.quickToastPaused) {
+      const rem = Math.max(1500, this.quickToastEndAt - Date.now());
+      this.quickToastRemainingMs = rem;
+      this.quickToastPaused = true;
+      clearTimeout(this.quickToastAutoTimer);
       this.quickToastAutoTimer = null;
-      this.hideInAppQuickToast(true);
-    }, DURATION_MS);
+      this.freezeToastCountdownBar(this.dom.qtCountdownFill, rem / 8500);
+    }
+    if (this.updateToastTimer && !this.updateToastPaused) {
+      const rem = Math.max(1500, this.updateToastEndAt - Date.now());
+      this.updateToastRemainingMs = rem;
+      this.updateToastPaused = true;
+      clearTimeout(this.updateToastTimer);
+      this.updateToastTimer = null;
+      this.freezeToastCountdownBar(this.dom.utCountdownFill, rem / 7000);
+    }
+  }
+
+  resumeActiveToasts() {
+    if (this.quickToastPaused && this.dom.inAppQuickToast && !this.dom.inAppQuickToast.classList.contains('hidden')) {
+      this.quickToastPaused = false;
+      const rem = Math.max(1500, this.quickToastRemainingMs || 8500);
+      const frac = Math.max(0.05, Math.min(1, rem / 8500));
+      this.quickToastEndAt = Date.now() + rem;
+      this.startToastCountdownBar(this.dom.qtCountdownFill, rem, frac);
+      this.quickToastAutoTimer = setTimeout(() => {
+        this.quickToastAutoTimer = null;
+        this.hideInAppQuickToast(true);
+      }, rem);
+    }
+    if (this.updateToastPaused && this.dom.inAppUpdateToast && !this.dom.inAppUpdateToast.classList.contains('hidden')) {
+      this.updateToastPaused = false;
+      const rem = Math.max(1500, this.updateToastRemainingMs || 7000);
+      const frac = Math.max(0.05, Math.min(1, rem / 7000));
+      this.updateToastEndAt = Date.now() + rem;
+      this.startToastCountdownBar(this.dom.utCountdownFill, rem, frac);
+      this.updateToastTimer = setTimeout(() => {
+        this.updateToastTimer = null;
+        this.hideInAppUpdateToast();
+      }, rem);
+    }
+  }
+
+  nudgeQuickToastTimer() {
+    if (!this.quickToastAutoTimer) return;
+    const TOTAL_MS = 8500;
+    const remMs = Math.max(0, this.quickToastEndAt - Date.now());
+    if (remMs < 4500) {
+      const nextRem = 4500;
+      const frac = Math.max(0.08, Math.min(1, remMs / TOTAL_MS));
+      clearTimeout(this.quickToastAutoTimer);
+      this.quickToastEndAt = Date.now() + nextRem;
+      this.quickToastRemainingMs = nextRem;
+      this.startToastCountdownBar(this.dom.qtCountdownFill, nextRem, frac);
+      this.quickToastAutoTimer = setTimeout(() => {
+        this.quickToastAutoTimer = null;
+        this.hideInAppQuickToast(true);
+      }, nextRem);
+    }
   }
 
   showInAppQuickToast(data) {
     if (!data || !this.dom.inAppQuickToast) return;
     this.detectedPaytmData = data;
     this.toastSelectedIds.clear();
+    this.toastIncludeMe = false;
 
+    const isRepay = data.type === 'repayment';
     const amt = parseFloat(data.amount) || 0;
-    const cp = data.recipient || 'Merchant';
-    const matched = this.findMatchingContact(cp, data.counterpartyHandle || '');
+    const cp = (isRepay ? data.sender : data.recipient) || (isRepay ? 'Someone' : 'Merchant');
+    const matched = this.findMatchingContact(cp, data.counterpartyHandle || '')
+      || (isRepay ? (this.findRepaymentSuggestion(cp, data.counterpartyHandle || '', amt)?.person || null) : null);
     if (matched) {
       this.toastSelectedIds.add(matched.id);
     }
 
-    if (this.dom.qtAmountTitle) this.dom.qtAmountTitle.textContent = `Paid ₹${amt.toFixed(2)}`;
-    if (this.dom.qtSubtitle) this.dom.qtSubtitle.textContent = cp;
+    if (this.dom.qtAmountTitle) {
+      this.dom.qtAmountTitle.textContent = isRepay ? `Received ₹${amt.toFixed(2)}` : `Paid ₹${amt.toFixed(2)}`;
+      this.dom.qtAmountTitle.classList.toggle('is-repay', isRepay);
+    }
+    if (this.dom.qtSubtitle) {
+      this.dom.qtSubtitle.textContent = isRepay ? `From ${cp}` : cp;
+    }
+    if (this.dom.qtCountdownFill) {
+      this.dom.qtCountdownFill.classList.toggle('is-repay', isRepay);
+    }
+    if (this.dom.qtSplitMePill) {
+      this.dom.qtSplitMePill.classList.toggle('hidden', isRepay);
+      this.dom.qtSplitMePill.classList.remove('selected');
+    }
+    if (this.dom.qtSecondaryBtn) {
+      this.dom.qtSecondaryBtn.textContent = isRepay ? 'Review' : 'Edit';
+    }
 
     if (this.dom.qtContactsRow) {
       this.dom.qtContactsRow.innerHTML = '';
       if (this.ledger.people.length === 0) {
         this.dom.qtContactsRow.classList.add('hidden');
-        if (this.dom.qtPrimaryBtn) this.dom.qtPrimaryBtn.textContent = 'Log Entry';
       } else {
         this.dom.qtContactsRow.classList.remove('hidden');
         this.ledger.people.forEach(p => {
           const chip = document.createElement('button');
           chip.type = 'button';
           chip.className = `qt-chip ${this.toastSelectedIds.has(p.id) ? 'selected' : ''}`;
-          chip.textContent = p.name.split(' ')[0];
+          chip.textContent = this.formatShortName(p.name);
           chip.addEventListener('click', () => {
-            this.resetQuickToastTimer();
-            if (this.toastSelectedIds.has(p.id)) {
-              this.toastSelectedIds.delete(p.id);
-              chip.classList.remove('selected');
+            this.nudgeQuickToastTimer();
+            if (isRepay) {
+              const wasSel = this.toastSelectedIds.has(p.id);
+              this.toastSelectedIds.clear();
+              this.dom.qtContactsRow.querySelectorAll('.qt-chip').forEach(c => c.classList.remove('selected'));
+              if (!wasSel) {
+                this.toastSelectedIds.add(p.id);
+                chip.classList.add('selected');
+              }
             } else {
-              this.toastSelectedIds.add(p.id);
-              chip.classList.add('selected');
+              if (this.toastSelectedIds.has(p.id)) {
+                this.toastSelectedIds.delete(p.id);
+                chip.classList.remove('selected');
+              } else {
+                this.toastSelectedIds.add(p.id);
+                chip.classList.add('selected');
+              }
             }
             this.updateQuickToastButton();
           });
           this.dom.qtContactsRow.appendChild(chip);
         });
-        this.updateQuickToastButton();
       }
+      this.updateQuickToastButton();
     }
 
     if (this.toastCloseTimer) {
       clearTimeout(this.toastCloseTimer);
       this.toastCloseTimer = null;
     }
+    this.dom.inAppQuickToast.style.transform = '';
+    this.dom.inAppQuickToast.style.opacity = '';
     this.dom.inAppQuickToast.classList.remove('closing');
     this.dom.inAppQuickToast.classList.remove('hidden');
-    this.resetQuickToastTimer();
+
+    if (this.quickToastAutoTimer) clearTimeout(this.quickToastAutoTimer);
+    this.quickToastPaused = false;
+    const DURATION_MS = 8500;
+    this.quickToastRemainingMs = DURATION_MS;
+    this.quickToastEndAt = Date.now() + DURATION_MS;
+    this.startToastCountdownBar(this.dom.qtCountdownFill, DURATION_MS, 1);
+    this.quickToastAutoTimer = setTimeout(() => {
+      this.quickToastAutoTimer = null;
+      this.hideInAppQuickToast(true);
+    }, DURATION_MS);
   }
 
   updateQuickToastButton() {
     if (!this.dom.qtPrimaryBtn) return;
+    const amt = parseFloat(this.detectedPaytmData?.amount) || 0;
+    const isRepay = this.detectedPaytmData?.type === 'repayment';
     const count = this.toastSelectedIds.size;
+
+    if (isRepay) {
+      if (count === 0) {
+        this.dom.qtPrimaryBtn.textContent = 'Review in App';
+      } else {
+        const pid = Array.from(this.toastSelectedIds)[0];
+        const person = this.ledger.people.find(p => p.id === pid);
+        this.dom.qtPrimaryBtn.textContent = `Credit to ${this.formatShortName(person?.name || 'Tab')}`;
+      }
+      return;
+    }
+
     if (count === 0) {
-      this.dom.qtPrimaryBtn.textContent = 'Quick Add';
+      this.dom.qtPrimaryBtn.textContent = `My Budget (₹${Math.round(amt)})`;
     } else if (count === 1) {
       const pid = Array.from(this.toastSelectedIds)[0];
       const person = this.ledger.people.find(p => p.id === pid);
-      const first = person ? person.name.split(' ')[0] : 'Tab';
-      this.dom.qtPrimaryBtn.textContent = `Add to ${first}`;
+      const first = this.formatShortName(person?.name || 'Tab');
+      this.dom.qtPrimaryBtn.textContent = this.toastIncludeMe
+        ? `Split ${first} (₹${Math.round(amt / 2)})`
+        : `Lent to ${first}`;
     } else {
-      this.dom.qtPrimaryBtn.textContent = `Add (${count})`;
+      const div = this.toastIncludeMe ? (count + 1) : count;
+      this.dom.qtPrimaryBtn.textContent = `Split ${count} (₹${Math.round(amt / div)}/ea)`;
     }
   }
 
   handleQuickToastAdd() {
     if (!this.detectedPaytmData) return;
-    if (this.toastSelectedIds.size === 0) {
-      const d = this.detectedPaytmData;
-      this.hideInAppQuickToast(false);
-      this.openSnapModalWithPaytm(d);
+    const data = this.detectedPaytmData;
+    const total = parseFloat(data.amount) || 0;
+
+    if (data.type === 'repayment') {
+      if (this.toastSelectedIds.size === 0) {
+        this.hideInAppQuickToast(false);
+        this.openConfirmRepaymentModal(data);
+        return;
+      }
+      const pid = Array.from(this.toastSelectedIds)[0];
+      this.ledger.settlements.push({
+        id: 's_' + Date.now(),
+        direction: 'received',
+        fromPersonId: pid,
+        toPersonId: 'me',
+        amount: total,
+        date: new Date().toISOString(),
+        paymentSource: 'Paytm / UPI',
+        notes: `Repayment from ${data.sender || 'Sender'}`
+      });
+      this.saveLedger();
+      this.dismissRepaymentData();
+      this.hideInAppQuickToast(true);
       return;
     }
 
-    const total = parseFloat(this.detectedPaytmData.amount) || 0;
+    const isPersonal = this.toastSelectedIds.size === 0;
     const pids = Array.from(this.toastSelectedIds);
-    const totalCents = Math.round(total * 100);
-    const baseCents = Math.floor(totalCents / pids.length);
-    const remainder = totalCents - (baseCents * pids.length);
+    let splits = [];
+    let myShare = total;
+    let entryKind = 'personal';
+    let splitType = 'Personal';
 
-    const splits = pids.map((pid, idx) => ({
-      personId: pid,
-      amountOwed: (baseCents + (idx < remainder ? 1 : 0)) / 100
-    }));
+    if (!isPersonal) {
+      const div = this.toastIncludeMe ? (pids.length + 1) : pids.length;
+      const totalCents = Math.round(total * 100);
+      const baseCents = Math.floor(totalCents / div);
+      const remainder = totalCents - (baseCents * div);
+      myShare = this.toastIncludeMe ? (baseCents / 100) : 0;
+      entryKind = this.toastIncludeMe ? 'split' : 'lent';
+      splitType = this.toastIncludeMe ? 'EqualSplit' : 'BoughtForPerson';
+      splits = pids.map((pid, idx) => ({
+        personId: pid,
+        amountOwed: (baseCents + (idx < remainder ? 1 : 0)) / 100
+      }));
+    }
 
-    const counterparty = this.detectedPaytmData.recipient || 'Payment';
+    const counterparty = data.recipient || 'Payment';
     const newExpense = {
       id: 'e_' + Date.now(),
       title: counterparty,
       counterpartyName: counterparty,
-      counterpartyHandle: this.detectedPaytmData.counterpartyHandle || '',
-      entryKind: 'lent',
+      counterpartyHandle: data.counterpartyHandle || '',
+      entryKind,
       totalAmount: total,
       paidById: 'me',
-      splitType: 'BoughtForPerson',
+      splitType,
       splits,
-      category: this.detectedPaytmData.suggestedCategory || 'General',
+      category: data.suggestedCategory || 'General',
       paymentSource: 'Paytm',
       date: new Date().toISOString(),
-      myShare: 0
+      myShare
     };
 
     this.ledger.expenses.unshift(newExpense);
@@ -1705,6 +2014,7 @@ class WhoseTabApp {
 
   hideInAppQuickToast(markDismissed) {
     const toastEl = this.dom.inAppQuickToast;
+    this.quickToastPaused = false;
     if (this.quickToastAutoTimer) {
       clearTimeout(this.quickToastAutoTimer);
       this.quickToastAutoTimer = null;
@@ -1748,12 +2058,14 @@ class WhoseTabApp {
       this.updateToastCloseTimer = null;
     }
     if (this.updateToastTimer) clearTimeout(this.updateToastTimer);
-
+    this.updateToastPaused = false;
     this.dom.inAppUpdateToast.classList.remove('closing');
     this.dom.inAppUpdateToast.classList.remove('hidden');
 
-    const DURATION_MS = 10000;
-    this.startToastCountdownBar(this.dom.utCountdownFill, DURATION_MS);
+    const DURATION_MS = 7000;
+    this.updateToastRemainingMs = DURATION_MS;
+    this.updateToastEndAt = Date.now() + DURATION_MS;
+    this.startToastCountdownBar(this.dom.utCountdownFill, DURATION_MS, 1);
     this.updateToastTimer = setTimeout(() => {
       this.updateToastTimer = null;
       this.hideInAppUpdateToast();
@@ -1762,6 +2074,7 @@ class WhoseTabApp {
 
   hideInAppUpdateToast() {
     const toastEl = this.dom.inAppUpdateToast;
+    this.updateToastPaused = false;
     if (this.updateToastTimer) {
       clearTimeout(this.updateToastTimer);
       this.updateToastTimer = null;
@@ -1793,6 +2106,12 @@ class WhoseTabApp {
   // ================= PENDING INCOMING BRIDGE EVENTS =================
   checkPendingPayment() {
     this.drainQueuedNativeExpenses();
+    this.drainQueuedNativeSettlements();
+
+    // If an in-app quick toast is currently paused across screen lock, let it resume cleanly on unlock
+    if (!window._pendingPayment && !window._pendingRepayment && this.quickToastPaused && this.dom.inAppQuickToast && !this.dom.inAppQuickToast.classList.contains('hidden')) {
+      return;
+    }
 
     if (window._pendingRepayment) {
       const rData = window._pendingRepayment;
@@ -1871,22 +2190,36 @@ class WhoseTabApp {
 
   // ================= ENTRY KIND & SPLIT MATH =================
   setEntryKind(kind) {
-    this.currentEntryKind = ['split', 'lent', 'borrowed'].includes(kind) ? kind : 'split';
+    this.currentEntryKind = ['personal', 'split', 'lent', 'borrowed'].includes(kind) ? kind : 'split';
     this.dom.entryKindBar?.querySelectorAll('[data-kind]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.kind === this.currentEntryKind);
     });
 
-    const titleMap = { split: 'New Split Expense', lent: 'Record Lent / Debt', borrowed: 'Record Borrowed' };
+    const isPersonal = this.currentEntryKind === 'personal';
+    const titleMap = {
+      personal: 'Record Personal Spend',
+      split: 'New Split Expense',
+      lent: 'Record Lent / Debt',
+      borrowed: 'Record Borrowed'
+    };
     const peopleLabelMap = { split: 'Split between', lent: 'Lent to', borrowed: 'Borrowed from' };
     const placeholderMap = {
+      personal: 'Shop or item (e.g. PCE Canteen, Stationery)',
       split: 'Description (e.g. Dinner, Tea Stall)',
       lent: 'Note or reason (e.g. UPI transfer, Loan)',
       borrowed: 'Note or reason (e.g. Cash borrow, Lunch)'
     };
 
     if (this.dom.modalTitle) this.dom.modalTitle.textContent = titleMap[this.currentEntryKind];
-    if (this.dom.snapPeopleLabel) this.dom.snapPeopleLabel.textContent = peopleLabelMap[this.currentEntryKind];
+    if (this.dom.snapPeopleLabel && peopleLabelMap[this.currentEntryKind]) {
+      this.dom.snapPeopleLabel.textContent = peopleLabelMap[this.currentEntryKind];
+    }
     if (this.dom.snapTitle) this.dom.snapTitle.placeholder = placeholderMap[this.currentEntryKind];
+
+    const peopleSection = document.getElementById('peopleSelectSection');
+    const splitCard = document.getElementById('splitBreakdownCard');
+    if (peopleSection) peopleSection.classList.toggle('hidden', isPersonal);
+    if (splitCard) splitCard.classList.toggle('hidden', isPersonal);
 
     // Borrowed mode always targets 1 lender contact cleanly
     if (this.currentEntryKind === 'borrowed' && this.selectedPersonIds.size > 1) {
@@ -1894,11 +2227,11 @@ class WhoseTabApp {
       this.selectedPersonIds = new Set([firstId]);
     }
     if (this.dom.selectAllPeopleBtn) {
-      this.dom.selectAllPeopleBtn.classList.toggle('hidden', this.currentEntryKind === 'borrowed');
+      this.dom.selectAllPeopleBtn.classList.toggle('hidden', this.currentEntryKind === 'borrowed' || isPersonal);
     }
 
     if (this.dom.myShareSection) {
-      this.dom.myShareSection.classList.toggle('hidden', this.currentEntryKind === 'lent');
+      this.dom.myShareSection.classList.toggle('hidden', this.currentEntryKind === 'lent' || isPersonal);
     }
     if (this.currentEntryKind === 'borrowed') {
       if (this.dom.myShareLabel) this.dom.myShareLabel.textContent = 'Your share (leave blank if full)';
@@ -1920,6 +2253,18 @@ class WhoseTabApp {
 
   calculateCurrentSplits() {
     const total = parseFloat(this.dom.snapAmount.value) || 0;
+    if (this.currentEntryKind === 'personal') {
+      return {
+        entryKind: 'personal',
+        total,
+        myShare: total,
+        friendsTotalPool: 0,
+        manualSum: 0,
+        hasManual: false,
+        splits: [],
+        selectedList: []
+      };
+    }
     const rawMyShare = this.dom.snapMyShare ? this.dom.snapMyShare.value.trim() : '';
     let myShare = rawMyShare !== '' ? parseFloat(rawMyShare) : 0;
     if (isNaN(myShare) || myShare < 0) myShare = 0;
@@ -2067,8 +2412,14 @@ class WhoseTabApp {
 
   updateSubmitSnapButtonLabel(calc) {
     if (!this.dom.submitSnapBtn) return;
-    const prefix = calc.entryKind === 'borrowed' ? 'Save Borrowed' : calc.entryKind === 'lent' ? 'Save Lent' : 'Save Split';
-    if (calc.friendsTotalPool > 0) {
+    const prefix = calc.entryKind === 'personal'
+      ? 'Save Spend'
+      : calc.entryKind === 'borrowed'
+        ? 'Save Borrowed'
+        : calc.entryKind === 'lent' ? 'Save Lent' : 'Save Split';
+    if (calc.entryKind === 'personal' && calc.total > 0) {
+      this.dom.submitSnapBtn.textContent = `${prefix} (₹${calc.total.toFixed(2)})`;
+    } else if (calc.friendsTotalPool > 0) {
       this.dom.submitSnapBtn.textContent = `${prefix} (₹${calc.friendsTotalPool.toFixed(2)})`;
     } else if (calc.total > 0) {
       this.dom.submitSnapBtn.textContent = `${prefix} (₹${calc.total.toFixed(2)})`;
@@ -2345,7 +2696,7 @@ class WhoseTabApp {
       if (radio) radio.checked = true;
     }
 
-    this.setEntryKind(matched ? 'lent' : 'split');
+    this.setEntryKind(matched ? 'lent' : (this.isCommercialMerchantName(counterparty) ? 'personal' : 'split'));
     this.openModalElement(this.dom.snapExpenseModal);
     const sheet = this.dom.snapExpenseModal.querySelector('.modal-sheet');
     if (sheet) sheet.scrollTop = 0;
@@ -2373,7 +2724,8 @@ class WhoseTabApp {
       const chip = document.createElement('button');
       chip.type = 'button';
       chip.className = `person-chip ${isSelected ? 'selected' : ''}`;
-      chip.textContent = p.name;
+      chip.textContent = this.formatShortName(p.name);
+      chip.title = p.name;
       chip.addEventListener('click', () => {
         if (this.currentEntryKind === 'borrowed') {
           if (this.selectedPersonIds.has(p.id)) {
@@ -2411,9 +2763,11 @@ class WhoseTabApp {
     this.hideSnapError();
 
     const amount = parseFloat(this.dom.snapAmount.value);
-    const defaultTitle = this.currentEntryKind === 'borrowed'
-      ? 'Borrowed'
-      : this.currentEntryKind === 'lent' ? 'Lent' : 'Expense';
+    const defaultTitle = this.currentEntryKind === 'personal'
+      ? 'Shop Spend'
+      : this.currentEntryKind === 'borrowed'
+        ? 'Borrowed'
+        : this.currentEntryKind === 'lent' ? 'Lent' : 'Expense';
     const title = this.dom.snapTitle.value.trim() || defaultTitle;
     const category = document.querySelector('input[name="category"]:checked')?.value || 'General';
 
@@ -2421,14 +2775,14 @@ class WhoseTabApp {
       this.showSnapError('Enter a valid amount.');
       return;
     }
-    if (this.selectedPersonIds.size === 0) {
+    if (this.currentEntryKind !== 'personal' && this.selectedPersonIds.size === 0) {
       this.showSnapError(this.currentEntryKind === 'borrowed' ? 'Select who you borrowed from.' : 'Select at least one contact.');
       return;
     }
 
     const calc = this.calculateCurrentSplits();
 
-    if (this.currentEntryKind !== 'borrowed') {
+    if (this.currentEntryKind !== 'borrowed' && this.currentEntryKind !== 'personal') {
       if (calc.myShare > amount) {
         this.showSnapError(`Your share (₹${calc.myShare.toFixed(2)}) exceeds total (₹${amount.toFixed(2)}).`);
         return;
@@ -2463,6 +2817,7 @@ class WhoseTabApp {
       this.saveShopToDirectory(attachedLoc);
     }
 
+    const isPersonal = this.currentEntryKind === 'personal';
     const isBorrow = this.currentEntryKind === 'borrowed';
     const newEntry = {
       id: 'e_' + Date.now(),
@@ -2472,7 +2827,7 @@ class WhoseTabApp {
       entryKind: this.currentEntryKind,
       totalAmount: amount,
       paidById: isBorrow ? splits[0].personId : 'me',
-      splitType: isBorrow ? 'Borrowed' : (calc.myShare > 0 || calc.hasManual ? 'Split' : 'BoughtForPerson'),
+      splitType: isPersonal ? 'Personal' : (isBorrow ? 'Borrowed' : (calc.myShare > 0 || calc.hasManual ? 'Split' : 'BoughtForPerson')),
       splits,
       category,
       location: attachedLoc,
@@ -2562,51 +2917,126 @@ class WhoseTabApp {
       return { netBalance: 0, direction: 'settled', openLent: [], openBorrowed: [], unsettledItems: [] };
     }
 
-    const lentQueue = [];
-    const borrowQueue = [];
-    const sortedExpenses = [...this.ledger.expenses].sort((a, b) => (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0));
+    const round2 = v => Math.round(v * 100) / 100;
+    const timeline = [];
 
-    sortedExpenses.forEach(exp => {
+    this.ledger.expenses.forEach(exp => {
       const isBorrow = exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me');
       const sp = (exp.splits || []).find(s => s.personId === personId);
       const amt = sp ? (parseFloat(sp.amountOwed) || 0) : 0;
       if (amt <= 0.01) return;
-      const entry = {
+      timeline.push({
+        kind: isBorrow ? 'borrowed' : 'lent',
         id: exp.id,
         title: exp.title || (isBorrow ? 'Borrowed' : 'Expense'),
         date: exp.date,
         ts: new Date(exp.date).getTime() || 0,
-        original: amt,
-        remaining: Math.round(amt * 100) / 100,
-        kind: isBorrow ? 'borrowed' : 'lent'
-      };
-      if (isBorrow) borrowQueue.push(entry);
-      else lentQueue.push(entry);
+        delta: isBorrow ? -round2(amt) : round2(amt),
+        amt: round2(amt)
+      });
     });
 
-    let totalReceived = 0;
-    let totalPaid = 0;
     this.ledger.settlements.forEach(s => {
       const amt = parseFloat(s.amount) || 0;
       if (amt <= 0.01) return;
-      if (s.toPersonId === 'me' && s.fromPersonId === personId) totalReceived += amt;
-      else if (s.fromPersonId === 'me' && s.toPersonId === personId) totalPaid += amt;
+      if (s.toPersonId === 'me' && s.fromPersonId === personId && s.direction !== 'paid') {
+        timeline.push({
+          kind: 'received',
+          id: s.id,
+          ts: new Date(s.date).getTime() || 0,
+          delta: -round2(amt),
+          amt: round2(amt)
+        });
+      } else if (s.toPersonId === personId && (s.fromPersonId === 'me' || s.direction === 'paid')) {
+        timeline.push({
+          kind: 'paid',
+          id: s.id,
+          ts: new Date(s.date).getTime() || 0,
+          delta: round2(amt),
+          amt: round2(amt)
+        });
+      }
+    });
+
+    timeline.sort((a, b) => a.ts - b.ts);
+
+    // Chronological checkpoint segmentation: any time the running balance hits or crosses 0.00, all prior settled items clear cleanly
+    let activeEvents = [];
+    let runningBal = 0;
+
+    timeline.forEach(ev => {
+      const prevBal = runningBal;
+      runningBal = round2(runningBal + ev.delta);
+
+      if (Math.abs(runningBal) <= 0.01) {
+        activeEvents = [];
+        runningBal = 0;
+      } else if (prevBal > 0.01 && runningBal < -0.01) {
+        activeEvents = [];
+        activeEvents.push({
+          ...ev,
+          kind: 'borrowed',
+          title: ev.kind === 'borrowed' ? ev.title : 'Overpayment credit',
+          amt: Math.abs(runningBal)
+        });
+      } else if (prevBal < -0.01 && runningBal > 0.01) {
+        activeEvents = [];
+        activeEvents.push({
+          ...ev,
+          kind: 'lent',
+          title: ev.kind === 'lent' ? ev.title : 'Overpayment credit',
+          amt: Math.abs(runningBal)
+        });
+      } else {
+        activeEvents.push(ev);
+      }
+    });
+
+    const lentQueue = [];
+    const borrowQueue = [];
+    let totalReceived = 0;
+    let totalPaid = 0;
+
+    activeEvents.forEach(ev => {
+      if (ev.kind === 'lent') {
+        lentQueue.push({
+          id: ev.id,
+          title: ev.title,
+          date: ev.date,
+          ts: ev.ts,
+          original: ev.amt,
+          remaining: ev.amt,
+          kind: 'lent'
+        });
+      } else if (ev.kind === 'borrowed') {
+        borrowQueue.push({
+          id: ev.id,
+          title: ev.title,
+          date: ev.date,
+          ts: ev.ts,
+          original: ev.amt,
+          remaining: ev.amt,
+          kind: 'borrowed'
+        });
+      } else if (ev.kind === 'received') {
+        totalReceived = round2(totalReceived + ev.amt);
+      } else if (ev.kind === 'paid') {
+        totalPaid = round2(totalPaid + ev.amt);
+      }
     });
 
     const applyFifo = (queue, credit) => {
       let left = credit;
       for (let i = 0; i < queue.length && left > 0.01; i++) {
         const take = Math.min(queue[i].remaining, left);
-        queue[i].remaining = Math.round((queue[i].remaining - take) * 100) / 100;
-        left = Math.round((left - take) * 100) / 100;
+        queue[i].remaining = round2(queue[i].remaining - take);
+        left = round2(left - take);
       }
       return left;
     };
 
     const excessReceived = applyFifo(lentQueue, totalReceived);
     const excessPaid = applyFifo(borrowQueue, totalPaid);
-
-    // Only apply actual settlement payments across queues; keep unsettled borrowed items intact so they show explicitly
     if (excessReceived > 0.01) applyFifo(borrowQueue, excessReceived);
     if (excessPaid > 0.01) applyFifo(lentQueue, excessPaid);
 
@@ -2626,6 +3056,9 @@ class WhoseTabApp {
     const person = this.ledger.people.find(p => p.id === personId);
     if (!person || !this.dom.personActionsModal) return;
 
+    if (this.activeActionPersonId !== personId) {
+      this.showFullPersonHistory = false;
+    }
     this.activeActionPersonId = personId;
     const balances = this.calculateNetBalances();
     const bal = balances[personId] || 0;
@@ -2647,6 +3080,18 @@ class WhoseTabApp {
       this.dom.actionPersonBalance.className = `action-person-bal tabular ${bal > 0.01 ? 'text-danger' : bal < -0.01 ? 'text-borrow' : 'text-muted'}`;
     }
 
+    const totalRepaidByPerson = this.ledger.settlements
+      .filter(s => s.fromPersonId === personId && s.toPersonId === 'me' && s.direction !== 'paid')
+      .reduce((acc, s) => acc + (parseFloat(s.amount) || 0), 0);
+    if (this.dom.actionPersonRepaid) {
+      if (totalRepaidByPerson > 0.01) {
+        this.dom.actionPersonRepaid.textContent = `Repaid ₹${totalRepaidByPerson.toFixed(2)}`;
+        this.dom.actionPersonRepaid.classList.remove('hidden');
+      } else {
+        this.dom.actionPersonRepaid.classList.add('hidden');
+      }
+    }
+
     if (this.dom.actionPayUpiBtn && this.dom.actionPayUpiLabel) {
       if (bal < -0.01 && person.upi) {
         this.dom.actionPayUpiLabel.textContent = `Pay ₹${Math.abs(bal).toFixed(2)} via UPI`;
@@ -2656,8 +3101,13 @@ class WhoseTabApp {
       }
     }
 
-    // Recent with this contact
-    const history = this.getPersonHistory(personId).slice(0, 4);
+    // History with this contact (4 recent by default, toggleable to full)
+    const allHistory = this.getPersonHistory(personId);
+    const history = this.showFullPersonHistory ? allHistory : allHistory.slice(0, 4);
+    if (this.dom.actionToggleHistoryBtn) {
+      this.dom.actionToggleHistoryBtn.classList.toggle('hidden', allHistory.length <= 4);
+      this.dom.actionToggleHistoryBtn.textContent = this.showFullPersonHistory ? 'Show less' : `Show all (${allHistory.length})`;
+    }
     if (this.dom.actionPersonHistoryWrap && this.dom.actionPersonHistory) {
       if (history.length === 0) {
         this.dom.actionPersonHistoryWrap.classList.add('hidden');
@@ -2906,14 +3356,17 @@ class WhoseTabApp {
       const exp = this.ledger.expenses.find(e => e.id === id);
       if (!exp) return;
 
-      const isBorrow = exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me');
-      this.dom.detailTypeBadge.textContent = isBorrow
-        ? 'Borrowed'
-        : exp.entryKind === 'lent' ? 'Lent' : (exp.category || 'Split');
-      this.dom.detailTypeBadge.className = `eyebrow-tag ${isBorrow ? 'text-borrow' : 'text-danger'}`;
+      const isPersonal = exp.entryKind === 'personal' || (!exp.splits || exp.splits.length === 0);
+      const isBorrow = !isPersonal && (exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me'));
+      this.dom.detailTypeBadge.textContent = isPersonal
+        ? (exp.category || 'Personal Spend')
+        : isBorrow
+          ? 'Borrowed'
+          : exp.entryKind === 'lent' ? 'Lent' : (exp.category || 'Split');
+      this.dom.detailTypeBadge.className = `eyebrow-tag ${isPersonal ? 'text-accent' : (isBorrow ? 'text-borrow' : 'text-danger')}`;
       this.dom.detailTitle.textContent = exp.title;
       this.dom.detailAmount.textContent = `${isBorrow ? '-' : ''}₹${parseFloat(exp.totalAmount).toFixed(2)}`;
-      this.dom.detailAmount.className = `detail-amount-hero tabular ${isBorrow ? 'text-borrow' : 'text-danger'}`;
+      this.dom.detailAmount.className = `detail-amount-hero tabular ${isPersonal ? 'text-accent' : (isBorrow ? 'text-borrow' : 'text-danger')}`;
       this.dom.detailTimestamp.textContent = new Date(exp.date).toLocaleString('en-IN', {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
       });
@@ -2962,23 +3415,36 @@ class WhoseTabApp {
       }
 
       let html = '';
-      (exp.splits || []).forEach(s => {
-        const person = this.ledger.people.find(p => p.id === s.personId);
-        const name = person ? person.name : 'Former Contact';
-        html += `
+      if (isPersonal) {
+        html = `
           <div class="settings-row">
-            <span class="row-title">${isBorrow ? `You owe ${this.escapeHtml(name)}` : this.escapeHtml(name)}</span>
-            <span class="balance-amt ${isBorrow ? 'negative' : 'positive'} tabular">₹${parseFloat(s.amountOwed).toFixed(2)}</span>
+            <span class="row-title">Paid by you</span>
+            <span class="value-muted tabular">₹${parseFloat(exp.totalAmount).toFixed(2)}</span>
+          </div>
+          <div class="settings-row">
+            <span class="row-title text-muted">Category</span>
+            <span class="value-muted">${this.escapeHtml(exp.category || 'General')}</span>
           </div>
         `;
-      });
-      if (!isBorrow && exp.myShare && exp.myShare > 0) {
-        html += `
-          <div class="settings-row">
-            <span class="row-title text-muted">Your share</span>
-            <span class="value-muted tabular">₹${parseFloat(exp.myShare).toFixed(2)}</span>
-          </div>
-        `;
+      } else {
+        (exp.splits || []).forEach(s => {
+          const person = this.ledger.people.find(p => p.id === s.personId);
+          const name = person ? person.name : 'Former Contact';
+          html += `
+            <div class="settings-row">
+              <span class="row-title">${isBorrow ? `You owe ${this.escapeHtml(name)}` : this.escapeHtml(name)}</span>
+              <span class="balance-amt ${isBorrow ? 'negative' : 'positive'} tabular">₹${parseFloat(s.amountOwed).toFixed(2)}</span>
+            </div>
+          `;
+        });
+        if (!isBorrow && exp.myShare && exp.myShare > 0) {
+          html += `
+            <div class="settings-row">
+              <span class="row-title text-muted">Your share</span>
+              <span class="value-muted tabular">₹${parseFloat(exp.myShare).toFixed(2)}</span>
+            </div>
+          `;
+        }
       }
       this.dom.detailSplitsContainer.innerHTML = html;
     } else {
@@ -3406,6 +3872,10 @@ class WhoseTabApp {
       this.closeShopLocationModal();
       return true;
     }
+    if (this.dom.budgetModal && !this.dom.budgetModal.classList.contains('hidden')) {
+      this.closeBudgetModal();
+      return true;
+    }
     if (this.dom.headerOverflowMenu && !this.dom.headerOverflowMenu.classList.contains('hidden')) {
       this.closeHeaderMenu();
       return true;
@@ -3584,6 +4054,8 @@ class WhoseTabApp {
             people: imported.people.map(p => ({ ...p, aliases: Array.isArray(p.aliases) ? p.aliases : [] })),
             expenses: imported.expenses,
             settlements: imported.settlements || [],
+            savedShops: Array.isArray(imported.savedShops) ? imported.savedShops : [],
+            budget: { monthlyLimit: parseFloat(imported.budget?.monthlyLimit) || 0 },
             settings: imported.settings || {}
           };
           this.saveLedger();
@@ -3647,6 +4119,25 @@ class WhoseTabApp {
       this.dom.expenseCountBadge.textContent = totalEntries;
     }
 
+    // Monthly Personal Budget Bar
+    const monthlyStats = this.getMonthlySpendStats();
+    const budgetLimit = parseFloat(this.ledger.budget?.monthlyLimit) || 0;
+    if (this.dom.heroBudgetLabel && this.dom.heroBudgetValue && this.dom.heroBudgetFill) {
+      this.dom.heroBudgetLabel.textContent = `${monthlyStats.monthLabel} Spend`;
+      if (budgetLimit > 0) {
+        const pct = Math.min(100, Math.round((monthlyStats.totalSpent / budgetLimit) * 100));
+        this.dom.heroBudgetValue.textContent = `₹${monthlyStats.totalSpent.toFixed(0)} / ₹${budgetLimit.toFixed(0)}`;
+        this.dom.heroBudgetFill.style.width = `${pct}%`;
+        this.dom.heroBudgetFill.className = `hero-budget-fill ${monthlyStats.totalSpent > budgetLimit ? 'over' : pct >= 80 ? 'warn' : ''}`;
+      } else {
+        this.dom.heroBudgetValue.textContent = monthlyStats.totalSpent > 0
+          ? `₹${monthlyStats.totalSpent.toFixed(0)} spent • Set budget`
+          : 'Set Budget';
+        this.dom.heroBudgetFill.style.width = '0%';
+        this.dom.heroBudgetFill.className = 'hero-budget-fill';
+      }
+    }
+
     // 1. Render Balances List
     this.dom.peopleList.innerHTML = '';
     let visiblePeople = this.ledger.people;
@@ -3699,8 +4190,11 @@ class WhoseTabApp {
       if (this.activityFilter === 'all') return true;
       if (this.activityFilter === 'repayment') return entry.kind === 'repayment';
       if (entry.kind !== 'expense') return false;
+      const isPersonal = entry.item.entryKind === 'personal' || (!entry.item.splits || entry.item.splits.length === 0);
       const isBorrow = entry.item.entryKind === 'borrowed' || (entry.item.paidById && entry.item.paidById !== 'me');
-      return this.activityFilter === 'borrowed' ? isBorrow : !isBorrow;
+      if (this.activityFilter === 'personal') return isPersonal;
+      if (this.activityFilter === 'borrowed') return isBorrow;
+      return !isBorrow && !isPersonal;
     }).sort((a, b) => b.ts - a.ts);
 
     if (combined.length === 0) {
@@ -3711,6 +4205,7 @@ class WhoseTabApp {
     const receiptSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>';
     const borrowSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="17" y1="7" x2="7" y2="17"></line><polyline points="17 17 7 17 7 7"></polyline></svg>';
     const checkSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    const shopSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l2-4h14l2 4"></path><path d="M5 9v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9"></path></svg>';
 
     combined.slice(0, 25).forEach(entry => {
       const dateStr = new Date(entry.ts).toLocaleDateString('en-IN', { month: 'short', day: 'numeric' });
@@ -3720,27 +4215,37 @@ class WhoseTabApp {
 
       if (entry.kind === 'expense') {
         const exp = entry.item;
-        const isBorrow = exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me');
+        const isPersonal = exp.entryKind === 'personal' || (!exp.splits || exp.splits.length === 0);
+        const isBorrow = !isPersonal && (exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me'));
         const names = (exp.splits || []).map(s => {
           const p = this.ledger.people.find(person => person.id === s.personId);
-          return p ? p.name.split(' ')[0] : 'Contact';
+          return p ? this.formatShortName(p.name) : 'Contact';
         }).join(', ');
         const tabAmt = (exp.splits || []).reduce((acc, s) => acc + (parseFloat(s.amountOwed) || 0), 0);
         const cpMeta = exp.counterpartyName && exp.counterpartyName.toLowerCase() !== (exp.title || '').toLowerCase()
           ? `${exp.counterpartyName} • `
           : '';
+        const iconHtml = isPersonal ? shopSvg : (isBorrow ? borrowSvg : receiptSvg);
+        const iconCls = isPersonal ? 'is-personal' : (isBorrow ? 'is-borrowed' : 'is-lent');
+        const subText = isPersonal
+          ? `${exp.category || 'Personal'} • ${dateStr}`
+          : `${cpMeta}${isBorrow ? `From ${names}` : names} • ${dateStr}`;
+        const amtCls = isPersonal ? 'personal' : (isBorrow ? 'borrowed' : 'owed');
+        const tagText = isPersonal
+          ? 'My Spend'
+          : (isBorrow ? `You owe ₹${tabAmt.toFixed(2)}` : `Tab ₹${tabAmt.toFixed(2)}`);
 
         row.innerHTML = `
           <div class="person-left">
-            <span class="act-icon ${isBorrow ? 'is-borrowed' : 'is-lent'}">${isBorrow ? borrowSvg : receiptSvg}</span>
+            <span class="act-icon ${iconCls}">${iconHtml}</span>
             <div class="row-text-stack">
               <span class="row-primary-text">${this.escapeHtml(exp.title)}</span>
-              <span class="row-secondary-text">${this.escapeHtml(cpMeta)}${isBorrow ? `From ${this.escapeHtml(names)}` : this.escapeHtml(names)} • ${dateStr}</span>
+              <span class="row-secondary-text">${this.escapeHtml(subText)}</span>
             </div>
           </div>
           <div class="act-amount-col">
-            <span class="act-amt tabular ${isBorrow ? 'borrowed' : 'owed'}">${isBorrow ? '-' : ''}₹${parseFloat(exp.totalAmount).toFixed(2)}</span>
-            <span class="act-tag tabular">${isBorrow ? `You owe ₹${tabAmt.toFixed(2)}` : `Tab ₹${tabAmt.toFixed(2)}`}</span>
+            <span class="act-amt tabular ${amtCls}">${isBorrow ? '-' : ''}₹${parseFloat(exp.totalAmount).toFixed(2)}</span>
+            <span class="act-tag tabular">${tagText}</span>
           </div>
         `;
         row.addEventListener('click', () => this.openActivityDetailModal('expense', exp.id));
@@ -4026,6 +4531,136 @@ class WhoseTabApp {
       window.AndroidBridge.openGoogleMaps(name, lat, lng);
     } else {
       window.open(locObj.mapsUrl || this.buildMapsUrl(locObj), '_blank');
+    }
+  }
+
+  // ================= MONTHLY BUDGET & FREQUENT SHOPS =================
+  getMonthlySpendStats() {
+    const now = new Date();
+    const yr = now.getFullYear();
+    const mo = now.getMonth();
+    const monthLabel = now.toLocaleDateString('en-IN', { month: 'short' });
+    const shopMap = new Map();
+    const catMap = new Map();
+    let totalSpent = 0;
+
+    this.ledger.expenses.forEach(exp => {
+      const d = new Date(exp.date);
+      if (isNaN(d.getTime()) || d.getFullYear() !== yr || d.getMonth() !== mo) return;
+
+      const isPersonal = exp.entryKind === 'personal' || (!exp.splits || exp.splits.length === 0);
+      const isBorrow = exp.entryKind === 'borrowed' || (exp.paidById && exp.paidById !== 'me');
+      let myOutOfPocket = 0;
+      if (isPersonal) {
+        myOutOfPocket = parseFloat(exp.totalAmount) || 0;
+      } else if (!isBorrow && parseFloat(exp.myShare) > 0) {
+        myOutOfPocket = parseFloat(exp.myShare) || 0;
+      }
+      if (myOutOfPocket <= 0.01) return;
+
+      totalSpent += myOutOfPocket;
+      const shopName = (exp.location?.name || exp.title || 'Other').trim();
+      const sKey = shopName.toLowerCase();
+      const prevShop = shopMap.get(sKey) || { name: shopName, total: 0, count: 0, location: exp.location || null };
+      prevShop.total += myOutOfPocket;
+      prevShop.count += 1;
+      shopMap.set(sKey, prevShop);
+
+      const cat = exp.category || 'General';
+      catMap.set(cat, (catMap.get(cat) || 0) + myOutOfPocket);
+    });
+
+    const shops = Array.from(shopMap.values()).sort((a, b) => b.total - a.total);
+    const categories = Array.from(catMap.entries())
+      .map(([name, total]) => ({ name, total: Math.round(total * 100) / 100 }))
+      .sort((a, b) => b.total - a.total);
+
+    return {
+      monthLabel,
+      totalSpent: Math.round(totalSpent * 100) / 100,
+      shops,
+      categories
+    };
+  }
+
+  openBudgetModal() {
+    if (!this.dom.budgetModal) return;
+    const limit = parseFloat(this.ledger.budget?.monthlyLimit) || 0;
+    if (this.dom.budgetTargetInput) {
+      this.dom.budgetTargetInput.value = limit > 0 ? String(limit) : '';
+    }
+    this.renderBudgetModal();
+    this.openModalElement(this.dom.budgetModal);
+  }
+
+  closeBudgetModal() {
+    this.closeModalElement(this.dom.budgetModal);
+  }
+
+  renderBudgetModal() {
+    const stats = this.getMonthlySpendStats();
+    const limit = parseFloat(this.ledger.budget?.monthlyLimit) || 0;
+
+    if (this.dom.budgetMonthTitle) {
+      this.dom.budgetMonthTitle.textContent = `${stats.monthLabel} Budget & Spend`;
+    }
+
+    if (this.dom.budgetSummaryCard) {
+      const diff = limit - stats.totalSpent;
+      this.dom.budgetSummaryCard.innerHTML = `
+        <div class="repayment-calc-row">
+          <span>Your personal &amp; shared spend</span>
+          <span class="repayment-calc-val tabular" style="color:var(--text-primary);font-weight:700;">₹${stats.totalSpent.toFixed(2)}</span>
+        </div>
+        ${limit > 0 ? `
+          <div class="repayment-calc-row">
+            <span>Monthly target</span>
+            <span class="tabular">₹${limit.toFixed(2)}</span>
+          </div>
+          <div class="repayment-calc-row total-row">
+            <span>${diff >= 0 ? 'Remaining budget' : 'Over budget'}</span>
+            <span class="repayment-calc-val tabular ${diff >= 0 ? 'repaid' : 'owed'}">₹${Math.abs(diff).toFixed(2)}</span>
+          </div>
+        ` : '<div class="text-xs text-muted mt-1">Enter a monthly budget limit above to track remaining spend.</div>'}
+      `;
+    }
+
+    if (this.dom.budgetShopsList) {
+      if (stats.shops.length === 0) {
+        this.dom.budgetShopsList.innerHTML = '<div class="list-empty-state">No personal shop purchases this month yet.</div>';
+      } else {
+        this.dom.budgetShopsList.innerHTML = '';
+        stats.shops.slice(0, 8).forEach(shop => {
+          const row = document.createElement('div');
+          row.className = 'settings-row';
+          row.innerHTML = `
+            <div class="settings-row-info">
+              <span class="row-title">${this.escapeHtml(shop.name)}</span>
+              <span class="row-subtitle">${shop.count} ${shop.count === 1 ? 'visit' : 'visits'}</span>
+            </div>
+            <span class="balance-amt tabular" style="color:var(--text-primary);">₹${shop.total.toFixed(2)}</span>
+          `;
+          this.dom.budgetShopsList.appendChild(row);
+        });
+      }
+    }
+
+    if (this.dom.budgetCategoriesList) {
+      if (stats.categories.length === 0) {
+        this.dom.budgetCategoriesList.innerHTML = '<div class="list-empty-state">No categories recorded this month.</div>';
+      } else {
+        this.dom.budgetCategoriesList.innerHTML = '';
+        stats.categories.forEach(cat => {
+          const pct = stats.totalSpent > 0 ? Math.round((cat.total / stats.totalSpent) * 100) : 0;
+          const row = document.createElement('div');
+          row.className = 'settings-row';
+          row.innerHTML = `
+            <span class="row-title">${this.escapeHtml(cat.name)} <span class="text-muted text-xs">(${pct}%)</span></span>
+            <span class="value-muted tabular">₹${cat.total.toFixed(2)}</span>
+          `;
+          this.dom.budgetCategoriesList.appendChild(row);
+        });
+      }
     }
   }
 }

@@ -884,7 +884,7 @@ body {
 
 @keyframes toastTimerShrink {
   from {
-    transform: scaleX(1);
+    transform: scaleX(var(--toast-start-scale, 1));
   }
   to {
     transform: scaleX(0);
@@ -1295,6 +1295,7 @@ body {
 
 .person-chip {
   height: 36px;
+  max-width: 155px;
   padding: 0 12px;
   border-radius: var(--r-full);
   background-color: var(--bg-surface-2);
@@ -1305,6 +1306,9 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 
@@ -1942,6 +1946,10 @@ body {
   grid-template-columns: repeat(2, 1fr);
 }
 
+.segmented-bar.cols-4 {
+  grid-template-columns: repeat(4, 1fr);
+}
+
 .entry-mode-bar {
   margin-bottom: 10px;
 }
@@ -2291,4 +2299,120 @@ body {
 .changelog-para {
   margin: 4px 0;
   color: var(--text-secondary);
+}
+
+/* ================= Monthly Budget Bar, Personal Spend & Reworked Toast Pills ================= */
+.hero-budget-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin-top: var(--sp-3);
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background-color: var(--bg-surface-2);
+  border: 1px solid var(--border-hairline);
+  cursor: pointer;
+  text-align: left;
+}
+
+.hero-budget-row:active {
+  border-color: var(--accent);
+}
+
+.hero-budget-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.hero-budget-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.hero-budget-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hero-budget-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background-color: var(--bg-surface-3);
+  overflow: hidden;
+}
+
+.hero-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: var(--accent-solid);
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+
+.hero-budget-fill.warn {
+  background-color: #F59E0B;
+}
+
+.hero-budget-fill.over {
+  background-color: var(--danger-text);
+}
+
+.budget-target-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.act-icon.is-personal {
+  background-color: rgba(59, 130, 246, 0.14);
+  color: var(--accent);
+}
+
+.act-amt.personal {
+  color: var(--text-primary);
+}
+
+.action-repaid-sub {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--success-text);
+  margin-top: 2px;
+}
+
+.qt-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.qt-mini-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface-2);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.qt-mini-pill.selected {
+  background-color: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #FFFFFF;
+}
+
+.qt-amount.is-repay {
+  color: var(--success-text);
+}
+
+.toast-countdown-fill.is-repay {
+  background: linear-gradient(90deg, var(--success-text), #34D399);
 }
